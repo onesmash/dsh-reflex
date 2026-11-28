@@ -248,6 +248,20 @@ const MUTATIONS = [
     to: 'if (wakeTo === null) obj.wakeTo = null',
   },
   {
+    name: 'P-W14 删源时把内置源也放过去（profile 控制的源被界面删掉）',
+    prop: 'P-W14',
+    file: 'sources.mjs',
+    from: "  if (builtins.includes(name)) throw new Error(`内置源不可删除（由 profile 的 l0.sources 门控）: ${name}`)",
+    to: "  if (false) throw new Error('x')",
+  },
+  {
+    name: 'P-W14b alsoTarget 失效（勾了也不带走判定脚本，留下孤儿 target）',
+    prop: 'P-W14',
+    file: 'sources.mjs',
+    from: "  if (options.alsoTarget && targetsDir && existsSync(join(targetsDir, `${name}.sh`))) {",
+    to: "  if (false && options.alsoTarget && targetsDir && existsSync(join(targetsDir, `${name}.sh`))) {",
+  },
+  {
     name: 'P-W13 源说明恒为空（界面又说不出这个源是干什么的）',
     prop: 'P-W13',
     file: 'sources.mjs',

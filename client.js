@@ -52,6 +52,17 @@ window.__ModuleLoader__.load({
 			destTitle: "这个源的告警投到哪里。改完立即生效，不用重启 DSH。",
 			destStale: "宿主是旧版：重启 DSH 之后才能改投递目标。",
 			destNoTarget: "只采集、不判定，没有可设的投递目标",
+			delBtn: "删除",
+			delTitle: "删除数据源",
+			delBody: "文件会被移进回收目录（.trash/），不是直接删掉 —— 改名移回就能恢复。",
+			delFiles: "会移走这些文件（存在才动）：",
+			delAlsoTarget: "同时删除判定脚本 targets/{name}.sh",
+			delAlsoTargetHint: "不勾就只删采集器，L1 判定脚本留在原地。",
+			delCancel: "取消",
+			delConfirm: "删除",
+			delBusy: "正在删除…",
+			delDone: "已移到回收目录：",
+			delFailed: "没删成：",
 			aboutBtn: "说明",
 			aboutTitle: "这个源是干什么的（读自采集器脚本头部注释，不是另写的）",
 			aboutJudge: "判定",
@@ -202,6 +213,17 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			delBtn: "Delete",
+			delTitle: "Delete source",
+			delBody: "The files move into .trash/ instead of being deleted — rename them back to undo.",
+			delFiles: "Files that move (only the ones that exist):",
+			delAlsoTarget: "Also delete its target script targets/{name}.sh",
+			delAlsoTargetHint: "Leave it unchecked to delete only the collector.",
+			delCancel: "Cancel",
+			delConfirm: "Delete",
+			delBusy: "Deleting…",
+			delDone: "Moved to the trash folder: ",
+			delFailed: "Not deleted: ",
 			aboutBtn: "What",
 			aboutTitle: "What this source does (read from the collector script header, not written twice)",
 			aboutJudge: "Decides",
@@ -592,6 +614,17 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			delBtn: "Delete",
+			delTitle: "Delete source",
+			delBody: "The files move into .trash/ instead of being deleted — rename them back to undo.",
+			delFiles: "Files that move (only the ones that exist):",
+			delAlsoTarget: "Also delete its target script targets/{name}.sh",
+			delAlsoTargetHint: "Leave it unchecked to delete only the collector.",
+			delCancel: "Cancel",
+			delConfirm: "Delete",
+			delBusy: "Deleting…",
+			delDone: "Moved to the trash folder: ",
+			delFailed: "Not deleted: ",
 			aboutBtn: "What",
 			aboutTitle: "What this source does (read from the collector script header, not written twice)",
 			aboutJudge: "Decides",
@@ -780,6 +813,13 @@ srcNew: "new"
 .rfx-textarea{min-height:92px;line-height:1.55;resize:vertical}
 .rfx-textarea:focus{outline:none;border-color:var(--rfx-brand);box-shadow:0 0 0 3px color-mix(in srgb,var(--rfx-brand) 16%,transparent)}
 .rfx-dialogErr{margin:10px 0;padding:8px 10px;border-radius:var(--dsw-radius-sm,8px);border:1px solid rgba(192,57,43,.35);background:rgba(192,57,43,.07);color:var(--rfx-err);font-size:12.5px;line-height:1.5}
+.rfx-del{color:var(--rfx-ink3)}
+.rfx-del:hover:not(:disabled){color:#b4342a;border-color:rgba(180,52,42,.45);background:rgba(180,52,42,.06)}
+.rfx-delFiles{list-style:none;margin:8px 0 10px;padding:9px 11px;border:1px solid var(--rfx-line);border-radius:var(--dsw-radius-sm,8px);background:var(--rfx-panel);font-size:12px;line-height:1.7}
+.rfx-delFiles code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+.rfx-delOpt{display:flex;align-items:flex-start;gap:7px;margin:10px 0 0;font-size:12.5px;line-height:1.5;cursor:pointer}
+.rfx-delOpt input{margin:2px 0 0}
+.rfx-delDanger{color:#b4342a}
 .rfx-dialogFoot{flex:none;display:flex;justify-content:flex-end;gap:8px;padding:11px 16px;border-top:1px solid var(--rfx-line);background:var(--rfx-panel)}
 @container (max-width:560px){.rfx-dialogFoot .rfx-btn{flex:1}}
 `;
@@ -837,6 +877,7 @@ srcNew: "new"
 		}
 		/** 上一次点开弹窗的那个「调优」按钮：关闭时把焦点还回去，键盘用户不会掉到页首。 */
 		let lastTuneTrigger = null;
+		let lastDelTrigger = null;
 
 		/**
 		 * 调优弹窗：纯展示，不持状态。
@@ -971,9 +1012,12 @@ srcNew: "new"
 			// 不能只在页面顶部飘一句「投递失败」——用户不知道是哪一行。
 			const [tuning, setTuning] = react.useState("");
 			const [tuneMsg, setTuneMsg] = react.useState({ phase: "idle", name: "", error: "", target: "" });
+			const [delMsg, setDelMsg] = react.useState({ phase: "idle", name: "", trashDir: "", error: "" });
 			// 调优弹窗：null = 关着。开着时持有这一次的偏好与投递状态，
 			// 投递失败不清空输入 —— 用户不用重打一遍。
 			const [dlg, setDlg] = react.useState(null);
+			/** 删除确认弹窗：{ name, hasTarget, alsoTarget, phase, error }。null = 关着。 */
+			const [del, setDel] = react.useState(null);
 			const load = react.useCallback(async () => {
 				setView((prev) => ({ phase: prev.data ? "ready" : "loading", data: prev.data, error: "" }));
 				const t0 = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
@@ -1057,6 +1101,32 @@ srcNew: "new"
 				const el = lastTuneTrigger;
 				lastTuneTrigger = null;
 				if (el && typeof el.focus === "function") el.focus();
+			};
+			/** 打开删除确认。默认不勾「同时删 target」—— 删采集器不该顺手带走判定脚本。 */
+			const openDel = (row, event) => {
+				if (event && event.currentTarget) lastDelTrigger = event.currentTarget;
+				setDel({ name: row.name, hasTarget: !!row.hasTarget, alsoTarget: false, phase: "idle", error: "" });
+			};
+			const closeDel = () => {
+				setDel(null);
+				const el = lastDelTrigger;
+				lastDelTrigger = null;
+				if (el && typeof el.focus === "function") el.focus();
+			};
+			/** 真的删。失败留在弹窗里说原因，成功才关窗并回写回收目录路径。 */
+			const runDel = async () => {
+				if (!del || del.phase === "sending") return;
+				const name = del.name;
+				setDel((d) => (d ? { ...d, phase: "sending", error: "" } : d));
+				try {
+					const data = await reflexCall("remove", { name, alsoTarget: del.alsoTarget === true });
+					rememberList(data);
+					setView({ phase: "ready", data, error: "" });
+					setDel(null);
+					setDelMsg({ phase: "ok", name, trashDir: (data && data.trashDir) || "", error: "" });
+				} catch (e) {
+					setDel((d) => (d ? { ...d, phase: "idle", error: String(e && e.message ? e.message : e) } : d));
+				}
 			};
 			const onDlgInput = (event) => {
 				const value = event && event.target ? event.target.value : "";
@@ -1199,6 +1269,12 @@ srcNew: "new"
 						type: "button", className: "rfx-btn", disabled: busy === r.name,
 						onClick: () => void toggle(r),
 						children: busy === r.name ? tr("srcWorking") : (r.paused ? tr("srcResume") : tr("srcPause"))
+						}),
+						react_jsx_runtime.jsx("button", {
+							type: "button", className: "rfx-btn rfx-del", disabled: busy === r.name,
+							title: tr("delTitle"),
+							onClick: (event) => openDel(r, event),
+							children: tr("delBtn")
 						})
 					] }) }, "a")
 				] }, r.name);
@@ -1264,6 +1340,11 @@ srcNew: "new"
 							children: tuneMsg.phase === "error" ? tuneMsg.error
 								: tr("tuneSent").split("{name}").join(tuneMsg.name).split("{target}").join(tuneMsg.target || "Chief")
 						}),
+						delMsg.phase === "idle" ? null : react_jsx_runtime.jsx("div", {
+							className: "rfx-saveMsg rfx-tuneMsg rfx-saveMsg--ok",
+							role: "status", "aria-live": "polite",
+							children: tr("delDone") + (delMsg.trashDir || "")
+						}),
 						react_jsx_runtime.jsx("div", { className: "rfx-bar", children: data ? summary + (apiMs > 150 ? " · " + apiMs + " ms" : "") : tr("srcLoading") }),
 						view.error ? react_jsx_runtime.jsxs("div", { className: "rfx-error", children: [
 							react_jsx_runtime.jsx("span", { children: tr("srcLoadFail") + "：" + view.error }),
@@ -1295,6 +1376,17 @@ srcNew: "new"
 						] }) : null
 					] })
 				] }),
+				del ? react_jsx_runtime.jsx(DelDialog, {
+					tr,
+					name: del.name,
+					hasTarget: del.hasTarget,
+					alsoTarget: del.alsoTarget,
+					phase: del.phase,
+					error: del.error,
+					onAlsoTarget: (v) => setDel((d) => (d ? { ...d, alsoTarget: v } : d)),
+					onCancel: closeDel,
+					onConfirm: () => void runDel()
+				}) : null,
 				dlg ? react_jsx_runtime.jsx(TuneDialog, {
 					tr,
 					name: dlg.name,
@@ -1308,6 +1400,77 @@ srcNew: "new"
 				}) : null
 			] });
 		}
+		/**
+		 * 删除确认。
+		 *
+		 * 文案不吓人也不含糊：说清楚「移到回收目录、可撤销」，而不是让用户猜。
+		 * 破坏性按钮用 .rfx-delDanger 单独标红，取消在左、删除在右 —— 手滑点到的位置最不危险。
+		 */
+		function DelDialog(props) {
+			const p = props || {};
+			const tr = typeof p.tr === "function" ? p.tr : (k) => k;
+			const name = String(p.name || "");
+			const sending = p.phase === "sending";
+			const onKeyDown = (event) => {
+				const key = event && event.key;
+				if (key === "Escape") {
+					if (sending) return;
+					event.preventDefault();
+					if (typeof p.onCancel === "function") p.onCancel();
+				}
+			};
+			const onScrim = (event) => {
+				if (sending) return;
+				if (event && event.target === event.currentTarget && typeof p.onCancel === "function") p.onCancel();
+			};
+			const files = ["collectors/" + name + ".sh", name + ".env.json", name + ".schema.json", name + ".paused"];
+			return react_jsx_runtime.jsx("div", {
+				className: "rfx-scrim",
+				onMouseDown: onScrim,
+				children: react_jsx_runtime.jsxs("div", {
+					className: "rfx-dialog",
+					role: "dialog",
+					"aria-modal": "true",
+					"aria-labelledby": "rfx-del-title",
+					onKeyDown: onKeyDown,
+					children: [
+						react_jsx_runtime.jsxs("header", { className: "rfx-dialogHead", children: [
+							react_jsx_runtime.jsx("h2", { className: "rfx-dialogTitle", id: "rfx-del-title", children: tr("delTitle") }),
+							react_jsx_runtime.jsxs("p", { className: "rfx-dialogMeta", children: [
+								react_jsx_runtime.jsx("span", { className: "rfx-dialogKey", children: name })
+							] })
+						] }),
+						react_jsx_runtime.jsxs("div", { className: "rfx-dialogBody", children: [
+							react_jsx_runtime.jsx("p", { className: "rfx-dialogWhat", children: tr("delBody") }),
+							react_jsx_runtime.jsxs("p", { className: "rfx-dialogWhat", children: [tr("delFiles")] }),
+							react_jsx_runtime.jsx("ul", { className: "rfx-delFiles", children: files.map((f) => react_jsx_runtime.jsx("li", { children: react_jsx_runtime.jsx("code", { children: f }) }, f)) }),
+							p.hasTarget ? react_jsx_runtime.jsxs("label", {
+								className: "rfx-delOpt",
+								children: [
+									react_jsx_runtime.jsx("input", {
+										type: "checkbox",
+										checked: p.alsoTarget === true,
+										disabled: sending,
+										onChange: (event) => { if (typeof p.onAlsoTarget === "function") p.onAlsoTarget(!!(event && event.target && event.target.checked)); }
+									}),
+									react_jsx_runtime.jsxs("span", { children: [
+										react_jsx_runtime.jsx("strong", { children: tr("delAlsoTarget").split("{name}").join(name) }),
+										react_jsx_runtime.jsx("br"),
+										react_jsx_runtime.jsx("span", { className: "rfx-muted", children: tr("delAlsoTargetHint") })
+									] })
+								]
+							}) : null,
+							p.error ? react_jsx_runtime.jsx("p", { className: "rfx-dialogErr", role: "alert", children: tr("delFailed") + p.error }) : null
+						] }),
+						react_jsx_runtime.jsxs("footer", { className: "rfx-dialogFoot", children: [
+							react_jsx_runtime.jsx("button", { type: "button", className: "rfx-btn", disabled: sending, onClick: p.onCancel, children: tr("delCancel") }),
+							react_jsx_runtime.jsx("button", { type: "button", className: "rfx-btn rfx-delDanger", disabled: sending, onClick: p.onConfirm, children: sending ? tr("delBusy") : tr("delConfirm") })
+						] })
+					]
+				})
+			});
+		}
+
 		//#endregion
 
 		//#region index
@@ -1381,6 +1544,7 @@ srcNew: "new"
 		exports.sentenceBlocker = sentenceBlocker;
 		exports.SRC_CSS = SRC_CSS;
 		exports.TuneDialog = TuneDialog;
+		exports.DelDialog = DelDialog;
 		exports.zh = zh;
 		exports.en = en;
 		exports.apply = apply;

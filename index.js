@@ -21,6 +21,7 @@ import { scoreBatch as jevScoreBatch, writeShadow as jevWriteShadow } from './je
 import {
   scanSources,
   setPaused,
+  removeSource,
   respondToOp,
   createSource,
   parseNewSource,
@@ -1665,6 +1666,31 @@ function install(rt, ctx, cfg) {
     return { name, wakeTo, display }
   }
 
+  /**
+   * 删除一个数据源：文件搬进 .trash/，不 rm。
+   *
+   * 三条边界：
+   *   ① 内置源（disk/cpu）由 profile 控制，不许从这里删；
+   *   ② target 默认不动，要一起删必须显式 alsoTarget —— 删采集器不该顺手带走判定脚本；
+   *   ③ 删完立刻重扫，用户点完这一行就该消失，不是等下一个 tick。
+   *
+   * 为什么是「搬」不是「删」：源是用户自己攒的采集逻辑与判据，删错一次就得重写。
+   * 搬进 .trash/<name>-<时间戳>/ 之后，改名移回就是撤销。
+   */
+  function removeSourceRequest(body) {
+    const name = String(body?.name ?? '').trim()
+    const alsoTarget = body?.alsoTarget === true
+    const trashDir = join(cfg.l0.homeDir, '.trash')
+    const result = removeSource(
+      { collectorsDir, targetsDir, trashDir },
+      name,
+      { builtins: builtinNames(), alsoTarget },
+    )
+    const rel = result.moved.map((p) => basename(dirname(p)) + '/' + basename(p))
+    log(`sources: removed [${rel.join(', ')}] → ${result.trashDir}${result.targetRemoved ? ' (+target)' : ''}`)
+    return { name: result.name, moved: rel, trashDir: result.trashDir, targetRemoved: result.targetRemoved }
+  }
+
   function builtinRows() {
     const declared = new Set(cfg.l0.sources ?? [])
     return builtinNames().map((name) => ({ name, builtin: true, enabled: declared.has(name) }))
@@ -1801,6 +1827,7 @@ function install(rt, ctx, cfg) {
       delegate: (payload) => delegateCreate(payload),
       tune: (payload) => tuneSourceRequest(payload),
       setWakeTo: (payload) => setWakeToTarget(payload),
+      remove: (payload) => removeSourceRequest(payload),
     })
   }
   try {

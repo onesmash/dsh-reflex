@@ -292,6 +292,54 @@ export function setPaused(dir, name, paused, options = {}) {
 }
 
 /**
+ * 删除一个脚本源：把它的文件**移进回收目录**，不是 rm。
+ *
+ * 为什么不是真删：源是用户自己攒的判据与采集逻辑，删错一次就得重写。
+ * 移进 `.trash/<name>-<时间>/` 之后，改名移回就是撤销；界面上因此可以只做一次确认，
+ * 而不是逼用户手打源名。
+ *
+ * 只动这四类文件（存在才动）：<name>.sh / .env.json / .schema.json / .paused。
+ * targets 是另一层东西：默认**不动**，要一起删必须显式 alsoTarget —— 删采集器不该顺手把人家的判定脚本带走。
+ *
+ * @param {{collectorsDir:string, targetsDir?:string, trashDir:string}} dirs
+ * @param {string} name
+ * @param {{builtins?:string[], alsoTarget?:boolean, now?:number}} options
+ * @returns {{name:string, moved:string[], trashDir:string, targetRemoved:boolean}}
+ */
+export function removeSource(dirs, name, options = {}) {
+  const builtins = Array.isArray(options.builtins) ? options.builtins : BUILTIN_SOURCES
+  if (typeof name !== 'string' || !NAME.test(name)) throw new Error(`invalid name: ${JSON.stringify(name)}`)
+  if (builtins.includes(name)) throw new Error(`内置源不可删除（由 profile 的 l0.sources 门控）: ${name}`)
+  const collectorsDir = dirs?.collectorsDir
+  if (!collectorsDir || !existsSync(join(collectorsDir, `${name}.sh`))) throw new Error(`没有这个源: ${name}`)
+  const stamp = new Date(options.now ?? Date.now()).toISOString().replace(/[:.]/g, '-')
+  const trashDir = join(dirs.trashDir, `${name}-${stamp}`)
+  const plan = []
+  for (const ext of ['.sh', '.env.json', '.schema.json', '.paused']) {
+    const from = join(collectorsDir, `${name}${ext}`)
+    if (existsSync(from)) plan.push({ from, to: join(trashDir, 'collectors', `${name}${ext}`) })
+  }
+  let targetRemoved = false
+  const targetsDir = dirs?.targetsDir
+  if (options.alsoTarget && targetsDir && existsSync(join(targetsDir, `${name}.sh`))) {
+    for (const ext of ['.sh', '.env.json', '.schema.json', '.paused']) {
+      const from = join(targetsDir, `${name}${ext}`)
+      if (existsSync(from)) plan.push({ from, to: join(trashDir, 'targets', `${name}${ext}`) })
+    }
+    targetRemoved = true
+  }
+  // 先建目录再搬：任何一步失败都抛出去，让界面看到「没删成」，而不是半删。
+  mkdirSync(join(trashDir, 'collectors'), { recursive: true })
+  if (targetRemoved) mkdirSync(join(trashDir, 'targets'), { recursive: true })
+  const moved = []
+  for (const item of plan) {
+    renameSync(item.from, item.to)
+    moved.push(item.from)
+  }
+  return { name, moved, trashDir, targetRemoved }
+}
+
+/**
  * 把一次面板请求翻成动作。纯逻辑：IO 全部由调用方注入，便于测试与破坏变体。
  * @param {string} op 'list' | 'pause' | 'resume' | 'create' | 'probe' | 'delegate'
  * @param {object} body 面板请求体（含 name / 三段式字段 / 一句话建源的 sentence）
@@ -307,6 +355,15 @@ export function respondToOp(op, body, io) {
     io.refresh?.()          // 标记落盘后立刻重扫，界面不必等下一个 tick
     io.log?.(`sources: ${op} ${name}`)
     return { ok: true, ...list() }
+  }
+  // 删源：搬运与校验在宿主（要碰两个目录），这里只接线。
+  // 删完立刻重扫 —— 用户点完就该看到这一行消失，不是等下一个 tick。
+  if (op === 'remove') {
+    if (typeof io?.remove !== 'function') throw new Error('删除数据源未接线：宿主没有提供 remove')
+    const result = io.remove(body) ?? {}
+    io.refresh?.()
+    io.log?.(`sources: remove ${body?.name ?? '?'}${result.targetRemoved ? ' (+target)' : ''}`)
+    return { ok: true, ...result, ...list() }
   }
   if (op === 'create') {
     const created = io.create?.(body) ?? {}

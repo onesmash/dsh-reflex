@@ -39,6 +39,8 @@ const CASES = [
   'P35 弹窗无障碍与键盘：dialog/labelledby/describedby、输入框有标签与上限、操作条不在滚动区',
   'P36 键盘行为：Esc 取消、Ctrl+Enter 开始、Tab 焦点留在弹窗内、投递中不响应',
   'P37 旧宿主不认 preference 时不许报「已交给」：拿回执里的 prefApplied 比对',
+  'P38 删除要先确认：弹窗列出会被移走的文件、默认不带走 target、确认才发 {op:"remove"}',
+  'P39 删除确认框的无障碍与安全：dialog 标注齐、破坏性按钮单独标红、发送中不许再点、失败不关窗',
 ]
 
 let code
@@ -562,6 +564,59 @@ const runAsync = async () => {
     assert(/\{target\}/.test(zhDropped) && zhDropped.length > 10, '文案缺占位符或过短')
     results.push([CASES[18], true, ''])
   } catch (e) { results.push([CASES[18], false, e.message]) }
+
+  // P38 删除必须先确认：点删除只弹窗，不直接发请求；弹窗列出会移走哪些文件
+  try {
+    const tr = (k) => mod.zh[k] ?? k
+    assert(/onClick: \(event\) => openDel\(r, event\)/.test(code), '行里的「删除」没走 openDel（点一下就该只弹窗）')
+    assert(/alsoTarget: false/.test(code), '删除弹窗的 alsoTarget 初值不是 false')
+
+    const tree = mod.DelDialog({ tr, name: 'demo', hasTarget: true, alsoTarget: false, phase: 'idle', error: '' })
+    const txt = textOf(tree)
+    assert(/demo/.test(txt), '弹窗里没写清楚删的是哪个源')
+    const codes = nodesOf(tree).filter((n) => n.type === 'code').map((n) => String(n.props.children))
+    assert(codes.some((c) => /collectors\/demo\.sh/.test(c)), `没有列出会被移走的脚本：${JSON.stringify(codes)}`)
+    assert(codes.some((c) => /demo\.env\.json/.test(c)), '没有列出 env.json')
+    assert(/\.trash/.test(txt), '没告诉用户文件去了哪里')
+
+    const box = nodesOf(tree).find((n) => n.type === 'input' && n.props.type === 'checkbox')
+    assert(box, '有 target 时没渲染「同时删除」开关')
+    assert(box.props.checked === false, '默认勾上了「同时删除 target」')
+
+    const noTarget = mod.DelDialog({ tr, name: 'demo2', hasTarget: false, phase: 'idle', error: '' })
+    assert(!nodesOf(noTarget).some((n) => n.type === 'input' && n.props.type === 'checkbox'), '没有 target 时不该出现这个开关')
+    results.push([CASES[19], true, ''])
+  } catch (e) { results.push([CASES[19], false, e && e.message]) }
+
+  // P39 确认框的无障碍与安全：标注齐、破坏性按钮单独标红、发送中不许再点、失败不关窗
+  try {
+    const tr = (k) => mod.zh[k] ?? k
+    const nodes = nodesOf(mod.DelDialog({ tr, name: 'demo', hasTarget: true, alsoTarget: false, phase: 'idle', error: 'boom' }))
+    const dialog = nodes.find((n) => n.type === 'div' && n.props.role === 'dialog')
+    assert(dialog, '没有渲染出 role=dialog')
+    assert(dialog.props['aria-modal'] === 'true', '缺 aria-modal')
+    const titleId = dialog.props['aria-labelledby']
+    assert(titleId && nodes.some((n) => n.props.id === titleId), `aria-labelledby 指不到标题：${titleId}`)
+
+    const buttons = nodes.filter((n) => n.type === 'button')
+    assert(buttons.some((b) => String(b.props.className || '').includes('rfx-delDanger')), '破坏性按钮没有单独标出来')
+    assert(buttons.length >= 2, '确认框缺取消或确认按钮')
+    assert(nodes.some((n) => n.props.role === 'alert'), '错误没有就地播报（role=alert）')
+
+    const sending = nodesOf(mod.DelDialog({ tr, name: 'demo', hasTarget: true, phase: 'sending', error: '' }))
+      .filter((n) => n.type === 'button')
+    assert(sending.length >= 2 && sending.every((b) => b.props.disabled === true), '发送中按钮还能点')
+
+    const start = code.indexOf('const runDel = async () =>')
+    assert(start > 0, '找不到 runDel')
+    const tail = code.slice(start)
+    const catchIdx = tail.indexOf('} catch (e)')
+    assert(catchIdx > 0, 'runDel 没有 catch（失败会静默）')
+    const catchBlk = tail.slice(catchIdx, catchIdx + 400)
+    assert(!/setDel\(null\)/.test(catchBlk.slice(0, catchBlk.indexOf('}') + 1)), '删除失败把弹窗关了（用户看不到原因）')
+    assert(/phase: \"idle\", error:/.test(catchBlk), '失败没把原因回填到弹窗')
+    results.push([CASES[20], true, ''])
+  } catch (e) { results.push([CASES[20], false, e && e.message]) }
 }
 
 await runAsync()

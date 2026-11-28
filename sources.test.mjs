@@ -2,11 +2,11 @@
 // 每条测试对应 property-register.md 里的一条性质；编号在测试名里，便于对表。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, existsSync, mkdirSync, renameSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { scanSources, setPaused, respondToOp, buildDelegatePrompt, buildTunePrompt, TUNE_PREFERENCE_MAX, BUILTIN_SOURCES, SOURCE_ROUTE, SOURCE_ROUTE_CLIENT, normalizeWakeTo, applyWakeToToEnvText, wakeToDisplay, escapeAtMentions, renderMentionHead, applyGroupMentions, parseSourceAbout } from './sources.mjs'
+import { scanSources, setPaused, respondToOp, buildDelegatePrompt, buildTunePrompt, TUNE_PREFERENCE_MAX, BUILTIN_SOURCES, SOURCE_ROUTE, SOURCE_ROUTE_CLIENT, normalizeWakeTo, applyWakeToToEnvText, wakeToDisplay, escapeAtMentions, renderMentionHead, applyGroupMentions, parseSourceAbout, removeSource } from './sources.mjs'
 
 const tempRoot = () => mkdtempSync(join(tmpdir(), 'reflex-sources-'))
 
@@ -400,4 +400,62 @@ test('P-W13 源说明：从脚本头抽出「干什么」与要点，shebang 不
   // 空输入不炸
   assert.deepEqual(parseSourceAbout(''), { summary: '', detail: '' })
   assert.deepEqual(parseSourceAbout(undefined), { summary: '', detail: '' })
+})
+
+// ---------- P-W14：删除数据源 = 搬进回收目录，不是 rm ----------
+test('P-W14 删源：搬进 .trash、默认不碰 target、可撤销', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rfx-del-'))
+  const collectorsDir = join(root, 'collectors')
+  const targetsDir = join(root, 'targets')
+  mkdirSync(collectorsDir, { recursive: true })
+  mkdirSync(targetsDir, { recursive: true })
+  writeFileSync(join(collectorsDir, 'demo.sh'), '#!/bin/bash\n# 数据源: demo — x\n')
+  writeFileSync(join(collectorsDir, 'demo.env.json'), '{}')
+  writeFileSync(join(collectorsDir, 'demo.schema.json'), '{}')
+  writeFileSync(join(targetsDir, 'demo.sh'), '#!/bin/bash\n')
+  const dirs = { collectorsDir, targetsDir, trashDir: join(root, '.trash') }
+
+  const r = removeSource(dirs, 'demo')
+  assert.equal(r.moved.length, 3, '三个采集器文件都要搬走')
+  assert.equal(r.targetRemoved, false, '默认不动 target')
+  assert.equal(existsSync(join(collectorsDir, 'demo.sh')), false, '原地不留文件')
+  assert.equal(existsSync(join(targetsDir, 'demo.sh')), true, 'target 必须还在')
+  assert.ok(existsSync(join(r.trashDir, 'collectors', 'demo.sh')), '回收目录里要有一份')
+  // 撤销 = 搬回去
+  renameSync(join(r.trashDir, 'collectors', 'demo.sh'), join(collectorsDir, 'demo.sh'))
+  assert.ok(existsSync(join(collectorsDir, 'demo.sh')), '能搬回来才算可撤销')
+  rmSync(root, { recursive: true, force: true })
+})
+
+test('P-W14b 删源：alsoTarget 才带走判定脚本；内置源与不存在的源必须拒绝', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rfx-del2-'))
+  const collectorsDir = join(root, 'collectors')
+  const targetsDir = join(root, 'targets')
+  mkdirSync(collectorsDir, { recursive: true })
+  mkdirSync(targetsDir, { recursive: true })
+  writeFileSync(join(collectorsDir, 'demo.sh'), '#!/bin/bash\n')
+  writeFileSync(join(targetsDir, 'demo.sh'), '#!/bin/bash\n')
+  const dirs = { collectorsDir, targetsDir, trashDir: join(root, '.trash') }
+
+  const r = removeSource(dirs, 'demo', { alsoTarget: true })
+  assert.equal(r.targetRemoved, true)
+  assert.equal(existsSync(join(targetsDir, 'demo.sh')), false, 'alsoTarget 时 target 要跟着走')
+
+  assert.throws(() => removeSource(dirs, 'disk', { builtins: ['disk'] }), /内置源/, '内置源不许删')
+  assert.throws(() => removeSource(dirs, 'nope'), /没有这个源/, '不存在的源要报清楚')
+  assert.throws(() => removeSource(dirs, '../etc/passwd'), /invalid name/, '路径穿越必须挡住')
+  rmSync(root, { recursive: true, force: true })
+})
+
+test('P-W14c remove 这个 op 会把 remove/refresh/list 三件事都做掉', () => {
+  const calls = []
+  const res = respondToOp('remove', { name: 'demo', alsoTarget: true }, {
+    list: () => ({ sources: [{ name: 'x' }] }),
+    remove: (b) => { calls.push(['remove', b.name, b.alsoTarget]); return { moved: ['a'], trashDir: '/t', targetRemoved: true } },
+    refresh: () => calls.push(['refresh']),
+    log: () => {},
+  })
+  assert.equal(res.ok, true)
+  assert.deepEqual(calls, [['remove', 'demo', true], ['refresh']], '删完必须立刻重扫')
+  assert.ok(Array.isArray(res.sources), '回包要带最新列表')
 })
