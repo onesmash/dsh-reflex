@@ -248,6 +248,13 @@ const MUTATIONS = [
     to: 'if (wakeTo === null) obj.wakeTo = null',
   },
   {
+    name: 'P-W13 源说明恒为空（界面又说不出这个源是干什么的）',
+    prop: 'P-W13',
+    file: 'sources.mjs',
+    from: "  return { summary: summary.slice(0, 160), detail }",
+    to: "  return { summary: '', detail }",
+  },
+  {
     name: 'P-W12 拼装顺序颠倒（把叫醒行也一起转义了，等于一个人都没叫到）',
     prop: 'P-W12',
     file: 'sources.mjs',

@@ -28,6 +28,50 @@ const NAME = /^[a-z0-9][a-z0-9._-]*$/
  * @param {string} dir
  * @returns {Array<{name:string, paused:boolean, intervalMs:number|null, hasEnv:boolean, metric:string|null}>}
  */
+/**
+ * 从脚本头部的注释里抽出「这个源是干什么的」。
+ *
+ * 为什么从注释里抽、不在界面另写一份说明：说明本来就已经写在脚本头里了
+ * （「数据源: x-timeline — 采集 X 关注时间线的新推文」），另写一份必然漂。
+ * 界面只负责把它显示出来。
+ *
+ * @returns {{summary:string, detail:string}} summary=破折号后面那句话；detail=其余注释要点
+ */
+export function parseSourceAbout(text, { detailMax = 600 } = {}) {
+  const lines = String(text ?? '').split('\n')
+  // shebang 也是 '#' 开头，但它不是文档；漏掉这一条会把「!/bin/bash」当成说明显示给用户。
+  const isComment = (l) => /^\s*#/.test(l) && !/^\s*#!/.test(l)
+  const clean = (l) => l.replace(/^\s*#\s?/, '').trim()
+  let summary = ''
+  const rest = []
+  let seenTitle = false
+  for (const raw of lines) {
+    if (!isComment(raw)) {
+      if (raw.trim() === '' && seenTitle) continue
+      if (seenTitle) break // 注释块结束
+      continue
+    }
+    const line = clean(raw)
+    if (!line) continue
+    if (!seenTitle) {
+      const m = line.match(/^(?:数据源|L1\s*target|target)\s*[:：]\s*(.+)$/i)
+      if (m) {
+        const body = m[1].trim()
+        const cut = body.match(/^(.+?)\s+[—-]\s+(.+)$/)
+        summary = (cut ? cut[2] : body).trim()
+        seenTitle = true
+        continue
+      }
+    }
+    if (['数据源', 'L1 target'].some((k) => line.startsWith(k))) { seenTitle = true; continue }
+    if (!line) continue
+    rest.push(line)
+    seenTitle = seenTitle || true
+  }
+  const detail = rest.join('\n').slice(0, detailMax)
+  return { summary: summary.slice(0, 160), detail }
+}
+
 export function scanSources(dir, options = {}) {
   if (!existsSync(dir)) return []
   // 逐行「L1 调优」按钮要知道这一行有没有判据可调：只看文件在不在，不猜。
@@ -45,6 +89,13 @@ export function scanSources(dir, options = {}) {
         const cfg = JSON.parse(readFileSync(envFile, 'utf8'))
         if (Number.isFinite(cfg?.intervalMs)) intervalMs = cfg.intervalMs
       } catch { /* 坏 env.json 不该让整张表塌掉 */ }
+    }
+    // 这个源是干什么的：直接读脚本头部注释，不在界面另写一份（会漂）。
+    let about = { summary: '', detail: '' }
+    try { about = parseSourceAbout(readFileSync(join(dir, `${name}.sh`), 'utf8').slice(0, 8000)) } catch { /* 读不到就不显示，不编 */ }
+    let judge = ''
+    if (targetsDir && existsSync(join(targetsDir, `${name}.sh`))) {
+      try { judge = parseSourceAbout(readFileSync(join(targetsDir, `${name}.sh`), 'utf8').slice(0, 8000)).summary } catch { /* 同上 */ }
     }
     let metric = null
     const schemaFile = join(dir, `${name}.schema.json`)
@@ -67,6 +118,8 @@ export function scanSources(dir, options = {}) {
       hasEnv,
       metric,
       wakeTo,
+      about,
+      judge,
       hasTarget: Boolean(targetsDir) && existsSync(join(targetsDir, `${name}.sh`)),
     }
   })

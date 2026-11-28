@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { scanSources, setPaused, respondToOp, buildDelegatePrompt, buildTunePrompt, TUNE_PREFERENCE_MAX, BUILTIN_SOURCES, SOURCE_ROUTE, SOURCE_ROUTE_CLIENT, normalizeWakeTo, applyWakeToToEnvText, wakeToDisplay, escapeAtMentions, renderMentionHead, applyGroupMentions } from './sources.mjs'
+import { scanSources, setPaused, respondToOp, buildDelegatePrompt, buildTunePrompt, TUNE_PREFERENCE_MAX, BUILTIN_SOURCES, SOURCE_ROUTE, SOURCE_ROUTE_CLIENT, normalizeWakeTo, applyWakeToToEnvText, wakeToDisplay, escapeAtMentions, renderMentionHead, applyGroupMentions, parseSourceAbout } from './sources.mjs'
 
 const tempRoot = () => mkdtempSync(join(tmpdir(), 'reflex-sources-'))
 
@@ -370,4 +370,34 @@ test('P-W12 拼装顺序：先转义正文，再拼叫醒行（否则自己那�
   assert.ok(r.text.includes('＠风控纪律'), r.text)          // 正文里那处被转义
   // 反证：若先拼后转，头部会变成 ＠持仓管家 —— 这条断言就是钉住顺序的
   assert.ok(!r.text.includes('＠持仓管家'), r.text)
+})
+
+// ---------- P-W13：界面要显示「这个源是干什么的」，素材来自脚本头部注释 ----------
+test('P-W13 源说明：从脚本头抽出「干什么」与要点，shebang 不算', () => {
+  const text = [
+    '#!/bin/bash',
+    '# 数据源: x-timeline — 采集 X（Twitter）关注时间线的新推文',
+    '#',
+    '# 契约: 每行一个 JSON fact 到 stdout；退出 0 + 空输出 = 本轮无新推文。',
+    'set -uo pipefail',
+    'echo hi',
+  ].join('\n')
+  const a = parseSourceAbout(text)
+  assert.equal(a.summary, '采集 X（Twitter）关注时间线的新推文')
+  assert.ok(a.detail.includes('契约'), a.detail)
+  assert.ok(!a.detail.includes('!/bin/bash'), 'shebang 不许当说明显示: ' + a.detail)
+  assert.ok(!a.detail.includes('echo hi'), '非注释行之后不许继续收: ' + a.detail)
+
+  // target 脚本的头也是同一套写法
+  const t = parseSourceAbout('# L1 target: x-timeline — 逐条语义筛选后唤醒 L2\n#\n# 职责: 判定 + items')
+  assert.equal(t.summary, '逐条语义筛选后唤醒 L2')
+
+  // 没有标题行时不许编，只留要点
+  const bare = parseSourceAbout('#!/bin/bash\n# 就是这么个脚本\n# 第二行')
+  assert.equal(bare.summary, '')
+  assert.ok(bare.detail.includes('就是这么个脚本'))
+
+  // 空输入不炸
+  assert.deepEqual(parseSourceAbout(''), { summary: '', detail: '' })
+  assert.deepEqual(parseSourceAbout(undefined), { summary: '', detail: '' })
 })

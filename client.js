@@ -52,6 +52,9 @@ window.__ModuleLoader__.load({
 			destTitle: "这个源的告警投到哪里。改完立即生效，不用重启 DSH。",
 			destStale: "宿主是旧版：重启 DSH 之后才能改投递目标。",
 			destNoTarget: "只采集、不判定，没有可设的投递目标",
+			aboutBtn: "说明",
+			aboutTitle: "这个源是干什么的（读自采集器脚本头部注释，不是另写的）",
+			aboutJudge: "判定",
 			destMentions: "叫醒",
 			destMentionsTitle: "投进群后要 @ 谁。不叫醒任何人时，群里没有 Bot 会接手这条。",
 			destMentionsEmpty: "这个群没有可叫醒的成员",
@@ -199,6 +202,9 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			aboutBtn: "What",
+			aboutTitle: "What this source does (read from the collector script header, not written twice)",
+			aboutJudge: "Decides",
 			destMentions: "Call",
 			destMentionsTitle: "Who to @ when this lands in the group. With nobody called, no Bot picks it up.",
 			destMentionsEmpty: "This group has no member to call",
@@ -586,6 +592,9 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			aboutBtn: "What",
+			aboutTitle: "What this source does (read from the collector script header, not written twice)",
+			aboutJudge: "Decides",
 			destMentions: "Call",
 			destMentionsTitle: "Who to @ when this lands in the group. With nobody called, no Bot picks it up.",
 			destMentionsEmpty: "This group has no member to call",
@@ -727,6 +736,17 @@ srcNew: "new"
 .rfx-secHint{margin:3px 0 4px;font-size:12px;color:var(--rfx-ink2)}
 .rfx-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid rgba(192,57,43,.35);background:rgba(192,57,43,.06);color:var(--rfx-err);font-size:13px}
 .rfx-staleMsg{margin:0 0 12px}.rfx-rowBtns{display:inline-flex;align-items:center;gap:6px}.rfx-tune{min-width:52px}.rfx-tuneMsg{margin:8px 0 0}
+.rfx-nameCell{display:inline-flex;flex-direction:column;gap:2px;min-width:0;max-width:260px}
+.rfx-aboutLine{font-size:11.5px;line-height:1.35;color:var(--rfx-ink3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:help}
+.rfx-about{position:relative;display:inline-block}
+.rfx-about>summary{list-style:none;cursor:pointer;font-size:11px;line-height:1;padding:3px 6px;border:1px solid var(--rfx-line2);border-radius:999px;color:var(--rfx-ink3)}
+.rfx-about>summary::-webkit-details-marker{display:none}
+.rfx-about[open]>summary{border-color:var(--rfx-brand);color:var(--rfx-brand)}
+.rfx-aboutPanel{position:absolute;left:0;top:calc(100% + 4px);z-index:30;width:min(320px,70vw);max-height:260px;overflow:auto;padding:9px 11px;border:1px solid var(--rfx-line2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 8px 24px rgba(0,0,0,.14);font-size:12px;line-height:1.6;white-space:normal;color:var(--dsw-alias-label-primary,#111)}
+.rfx-aboutLead{margin:0 0 6px;font-weight:600}
+.rfx-aboutRow{margin:0 0 4px}
+.rfx-aboutKey{color:var(--rfx-ink3);margin-right:6px}
+.rfx-aboutDetail{margin:6px 0 0;font-size:11.5px;line-height:1.55;color:var(--rfx-ink2);white-space:pre-wrap;font-family:inherit}
 .rfx-destCell{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .rfx-mentions{position:relative;display:inline-block}
 .rfx-mentions>summary{list-style:none;cursor:pointer;min-height:28px;padding:0 9px;font-size:12px}
@@ -1091,8 +1111,25 @@ srcNew: "new"
 			const rowNode = (r) => {
 				const st = stateOfRow(r);
 				return react_jsx_runtime.jsxs("tr", { children: [
-					react_jsx_runtime.jsx("td", { className: "rfx-td", children: react_jsx_runtime.jsxs("span", { className: "rfx-nameRow", children: [
-						react_jsx_runtime.jsx("span", { className: "rfx-name", children: r.name })
+					react_jsx_runtime.jsx("td", { className: "rfx-td", children: react_jsx_runtime.jsxs("span", { className: "rfx-nameCell", children: [
+						react_jsx_runtime.jsxs("span", { className: "rfx-nameRow", children: [
+							react_jsx_runtime.jsx("span", { className: "rfx-name", children: r.name }),
+							(r.about && (r.about.summary || r.about.detail)) || r.judge
+								? react_jsx_runtime.jsxs("details", { className: "rfx-about", children: [
+									react_jsx_runtime.jsx("summary", { title: tr("aboutTitle"), children: tr("aboutBtn") }, "s"),
+									react_jsx_runtime.jsxs("div", { className: "rfx-aboutPanel", children: [
+										r.about && r.about.summary ? react_jsx_runtime.jsx("p", { className: "rfx-aboutLead", children: r.about.summary }) : null,
+										r.judge ? react_jsx_runtime.jsxs("p", { className: "rfx-aboutRow", children: [
+											react_jsx_runtime.jsx("span", { className: "rfx-aboutKey", children: tr("aboutJudge") }),
+											r.judge
+										] }) : null,
+										r.about && r.about.detail ? react_jsx_runtime.jsx("pre", { className: "rfx-aboutDetail", children: r.about.detail }) : null
+									] })
+								] }, "a") : null
+						] }),
+						r.about && r.about.summary
+							? react_jsx_runtime.jsx("span", { className: "rfx-aboutLine", title: r.about.summary, children: r.about.summary })
+							: null
 					] }) }, "n"),
 					react_jsx_runtime.jsx("td", { className: "rfx-td rfx-muted", children: everyLabel(r.intervalMs, tr) }, "e"),
 					react_jsx_runtime.jsx("td", { className: "rfx-td rfx-num", children: String(r.factsToday || 0) }, "t"),
