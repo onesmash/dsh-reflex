@@ -237,8 +237,8 @@ const MUTATIONS = [
     name: 'P-W1 接受任意 kind（不再只认 group/bot）',
     prop: 'P-W1',
     file: 'sources.mjs',
-    from: "if ((kind === 'group' || kind === 'bot') && name) return { kind, name }",
-    to: "if (name) return { kind, name }",
+    from: "    if ((kind === 'group' || kind === 'bot') && name) {",
+    to: "    if (name) {",
   },
   {
     name: 'P-W2 清空时写成 null 而不是删键（wakeTo:null 会被当成“配了个 null”）',
@@ -248,10 +248,17 @@ const MUTATIONS = [
     to: 'if (wakeTo === null) obj.wakeTo = null',
   },
   {
+    name: 'P-W12 拼装顺序颠倒（把叫醒行也一起转义了，等于一个人都没叫到）',
+    prop: 'P-W12',
+    file: 'sources.mjs',
+    from: "  return { text: head ? `${head}\\n${esc.text}` : esc.text, escaped: esc.n }",
+    to: "  return { text: escapeAtMentions([head, text].filter(Boolean).join('\\n'), botNames).text, escaped: esc.n }",
+  },
+  {
     name: 'P-W3 显示恒为默认（界面看不出投给了群还是 Bot）',
     prop: 'P-W3',
     file: 'sources.mjs',
-    from: "  return wakeTo.kind === 'group' ? `群：${wakeTo.name}` : `Bot：${wakeTo.name}`",
+    from: "  const n = wakeTo.mentions?.length ?? 0\n  return n ? `群：${wakeTo.name} @${n} 人` : `群：${wakeTo.name}`",
     to: "  return '默认（跟随宿主）'",
   },
   {

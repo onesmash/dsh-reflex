@@ -79,6 +79,28 @@ export function scanSources(dir, options = {}) {
 //   {kind:"bot",  name:"Bot名"} / 直接写 "Bot名" → 投进某 Bot 私聊
 // 为什么在这一层：界面要把用户选的东西写进 targets/<name>.env.json，
 // 而那是共享状态。边界处解析一次、归一化成一个形状，写盘就只剩字符串拼接。
+// ---------- 叫醒名单（mentions）----------
+// 存的是【成员 id】（state.bots 的键 / room.members 的元素），不是名字：
+// 名字会改、id 不会。渲染时再把 id 换成当时的名字。
+const MENTIONS_MAX = 8
+const MENTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
+function normalizeMentions(input, kind) {
+  if (input === undefined || input === null) return undefined
+  if (kind !== 'group') throw new Error('叫醒名单只能配在群投递目标上：私聊没有「叫醒谁」这回事')
+  if (!Array.isArray(input)) throw new Error(`叫醒名单必须是成员 id 数组（收到 ${JSON.stringify(input)}）`)
+  const out = []
+  for (const raw of input) {
+    if (typeof raw !== 'string') throw new Error(`叫醒名单里只能是成员 id 字符串（收到 ${JSON.stringify(raw)}）`)
+    const id = raw.trim()
+    if (!id) continue
+    if (!MENTION_ID.test(id)) throw new Error(`成员 id 不合法：${id}`)
+    if (!out.includes(id)) out.push(id)
+  }
+  if (out.length > MENTIONS_MAX) throw new Error(`最多 ${MENTIONS_MAX} 个叫醒对象（收到 ${out.length} 个）`)
+  return out.length ? out : undefined
+}
+
 export function normalizeWakeTo(input) {
   if (input === null || input === undefined) return null
   if (typeof input === 'string') {
@@ -89,7 +111,10 @@ export function normalizeWakeTo(input) {
   if (input && typeof input === 'object') {
     const kind = input.kind
     const name = typeof input.name === 'string' ? input.name.trim() : ''
-    if ((kind === 'group' || kind === 'bot') && name) return { kind, name }
+    if ((kind === 'group' || kind === 'bot') && name) {
+      const mentions = normalizeMentions(input.mentions, kind)
+      return mentions ? { kind, name, mentions } : { kind, name }
+    }
     throw new Error(`投递目标不合法：kind 必须是 group 或 bot，且 name 不能为空（收到 ${JSON.stringify(input)}）`)
   }
   throw new Error(`投递目标不合法：只能是 null、"Bot名" 或 {kind,name}（收到 ${JSON.stringify(input)}）`)
@@ -114,7 +139,79 @@ export function applyWakeToToEnvText(text, wakeToInput) {
 export function wakeToDisplay(wakeToInput) {
   const wakeTo = normalizeWakeTo(wakeToInput)
   if (!wakeTo) return '默认（跟随宿主）'
-  return wakeTo.kind === 'group' ? `群：${wakeTo.name}` : `Bot：${wakeTo.name}`
+  if (wakeTo.kind !== 'group') return `Bot：${wakeTo.name}`
+  const n = wakeTo.mentions?.length ?? 0
+  return n ? `群：${wakeTo.name} @${n} 人` : `群：${wakeTo.name}`
+}
+
+// ---------- 正文里的 @：转义与叫醒行 ----------
+// 群是按【正文文本】决定叫醒谁的（ds-bot/src/shared/mentions.js 的 mentionSpans）。
+// 所以条目正文里出现成员名同样会把人叫醒。渲染时必须：
+//   ① 把正文里「会被解析」的 @ 换成全角 ＠（同一个集合，不多转也不少转）；
+//   ② 我们自己插的那行 @当前名 保持 ASCII @。
+// 下面这份规则是 mentionSpans 的最小复刻，tests 里有对拍（P-W11）盯着它别漂。
+const MENTION_SKIP = /```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\s]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)/g
+const MENTION_NAME_GOES_ON = /^(?:[a-z0-9_\-/\\]|\.[a-z0-9_-])/i
+const MENTION_ADDRESS_BEFORE = /[a-z0-9_./]/i
+/** @all / @全体 这类会叫醒全体成员，正文里出现同样要转义。 */
+export const MENTION_ALL_WORDS = ['all', 'everyone', '所有人', '全体']
+
+/**
+ * 把正文里会被群解析成「叫醒」的 @ 换成全角 ＠。
+ * @returns {{text:string, n:number}} n = 转义了几个
+ */
+export function escapeAtMentions(text, names) {
+  const value = String(text ?? '')
+  const list = [...new Set([...(names ?? []), ...MENTION_ALL_WORDS].filter((n) => typeof n === 'string' && n))]
+    .sort((a, b) => b.length - a.length)
+  if (!value || !list.length) return { text: value, n: 0 }
+  const literal = [...value.matchAll(MENTION_SKIP)].map((m) => ({ start: m.index, end: m.index + m[0].length }))
+  const spans = []
+  for (const name of list) {
+    const needle = '@' + name
+    for (let at = value.indexOf(needle); at !== -1; at = value.indexOf(needle, at + 1)) {
+      const end = at + needle.length
+      if (at > 0 && MENTION_ADDRESS_BEFORE.test(value[at - 1])) continue
+      if (MENTION_NAME_GOES_ON.test(value.slice(end))) continue
+      if (literal.some((s) => at < s.end && s.start < end)) continue
+      if (spans.some((s) => at < s.end && s.start < end)) continue
+      spans.push({ start: at, end })
+    }
+  }
+  if (!spans.length) return { text: value, n: 0 }
+  spans.sort((a, b) => a.start - b.start)
+  let out = ''
+  let cur = 0
+  for (const sp of spans) {
+    out += value.slice(cur, sp.start) + '＠' + value.slice(sp.start + 1, sp.end)
+    cur = sp.end
+  }
+  return { text: out + value.slice(cur), n: spans.length }
+}
+
+/**
+ * 把「叫醒行」和「转义后的正文」拼成最终消息。
+ * 顺序只有一个出口：**先转义正文、再把叫醒行拼上去**。反过来的话，自己那行 @名字
+ * 也会被转义掉，等于配了名单却一个人都没叫到——而且表面上一切正常。
+ * @returns {{text:string, escaped:number}}
+ */
+export function applyGroupMentions(text, botNames, found, missing) {
+  const esc = escapeAtMentions(text, botNames)
+  const head = renderMentionHead(found, missing)
+  return { text: head ? `${head}\n${esc.text}` : esc.text, escaped: esc.n }
+}
+
+/**
+ * 叫醒行：点名该叫的人；配了名单但一个都没解析到时，必须出显式警告。
+ * 没有这一行，配置写错的样子和「配了但没人被叫」一模一样（静默失效）。
+ */
+export function renderMentionHead(found, missing) {
+  const head = []
+  const names = (found ?? []).filter((n) => typeof n === 'string' && n)
+  if (names.length) head.push(names.map((n) => '@' + n).join(' '))
+  const gone = (missing ?? []).filter(Boolean)
+  if (gone.length) head.push(`⚠️ 有 ${gone.length} 个叫醒对象已不在群内（${gone.map((id) => String(id).slice(0, 12) + '…').join('、')}），这条没有叫到它们`)
+  return head.join('\n')
 }
 
 /**

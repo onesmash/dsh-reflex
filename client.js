@@ -52,6 +52,9 @@ window.__ModuleLoader__.load({
 			destTitle: "这个源的告警投到哪里。改完立即生效，不用重启 DSH。",
 			destStale: "宿主是旧版：重启 DSH 之后才能改投递目标。",
 			destNoTarget: "只采集、不判定，没有可设的投递目标",
+			destMentions: "叫醒",
+			destMentionsTitle: "投进群后要 @ 谁。不叫醒任何人时，群里没有 Bot 会接手这条。",
+			destMentionsEmpty: "这个群没有可叫醒的成员",
 			srcPause: "暂停采集",
 			srcResume: "恢复采集",
 			srcWorking: "处理中…",
@@ -196,6 +199,9 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			destMentions: "Call",
+			destMentionsTitle: "Who to @ when this lands in the group. With nobody called, no Bot picks it up.",
+			destMentionsEmpty: "This group has no member to call",
 			srcPause: "Pause",
 			srcResume: "Resume",
 			srcWorking: "Working…",
@@ -580,6 +586,9 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			destMentions: "Call",
+			destMentionsTitle: "Who to @ when this lands in the group. With nobody called, no Bot picks it up.",
+			destMentionsEmpty: "This group has no member to call",
 			srcPause: "Pause", srcResume: "Resume", srcWorking: "Working…",
 			srcStateOn: "Collecting", srcStateIdle: "No data", srcStatePaused: "Paused", srcStateFailed: "Failed",
 			srcBuiltinTitle: "Built-in sources",
@@ -718,6 +727,15 @@ srcNew: "new"
 .rfx-secHint{margin:3px 0 4px;font-size:12px;color:var(--rfx-ink2)}
 .rfx-error{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0;padding:10px 12px;border-radius:var(--dsw-radius-md,10px);border:1px solid rgba(192,57,43,.35);background:rgba(192,57,43,.06);color:var(--rfx-err);font-size:13px}
 .rfx-staleMsg{margin:0 0 12px}.rfx-rowBtns{display:inline-flex;align-items:center;gap:6px}.rfx-tune{min-width:52px}.rfx-tuneMsg{margin:8px 0 0}
+.rfx-destCell{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rfx-mentions{position:relative;display:inline-block}
+.rfx-mentions>summary{list-style:none;cursor:pointer;min-height:28px;padding:0 9px;font-size:12px}
+.rfx-mentions>summary::-webkit-details-marker{display:none}
+.rfx-mentions[open]>summary{border-color:var(--rfx-brand);color:var(--rfx-brand)}
+.rfx-mentionsList{position:absolute;right:0;top:calc(100% + 4px);z-index:30;min-width:150px;max-height:240px;overflow:auto;padding:6px;border:1px solid var(--rfx-line2);border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-1,#fff);box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.rfx-mentionItem{display:flex;align-items:center;gap:7px;padding:3px 5px;font-size:12px;white-space:nowrap;cursor:pointer;border-radius:4px}
+.rfx-mentionItem:hover{background:var(--rfx-panel)}
+.rfx-mentionEmpty{padding:4px 6px;font-size:11.5px;color:var(--rfx-ink3)}
 @container (max-width:560px){.rfx-askRow{flex-wrap:wrap}.rfx-askSend{width:100%}}
 @media (max-width:640px){.rfx-head{flex-wrap:wrap;align-items:flex-start}.rfx-askRow{flex-wrap:wrap}.rfx-askSend{width:100%}.rfx-targetWrap{width:100%}.rfx-target{width:100%;max-width:none}}
 @container (max-width:560px){.rfx-sources .rfx-th,.rfx-sources .rfx-td{padding-left:6px;padding-right:6px}.rfx-sources thead th:nth-child(3),.rfx-sources thead th:nth-child(4),.rfx-sources tbody td:nth-child(3),.rfx-sources tbody td:nth-child(4){display:none}.rfx-sources .rfx-btn{padding:0 8px;font-size:12px}.rfx-sources .rfx-name{word-break:break-all}.rfx-sources .rfx-th:last-child,.rfx-sources .rfx-td:last-child{white-space:nowrap}}
@@ -970,6 +988,19 @@ srcNew: "new"
 					setView((prev) => ({ ...prev, error: e && e.message ? e.message : String(e) }));
 				} finally { setBusy(""); }
 			};
+			// 改「叫醒名单」：名单里存成员 id（不是名字），落盘与成员校验都由宿主做。
+			// 只对群目标有意义；私聊下界面不显示这个控件。
+			const setMentions = async (row, ids) => {
+				const cur = row && row.wakeTo;
+				if (!cur || cur.kind !== "group") return;
+				const wakeTo = { kind: "group", name: cur.name, mentions: ids };
+				setBusy(row.name);
+				try {
+					setView({ phase: "ready", data: rememberList(await reflexCall("setWakeTo", { name: row.name, wakeTo })), error: "" });
+				} catch (e) {
+					setView((prev) => ({ ...prev, error: e && e.message ? e.message : String(e) }));
+				} finally { setBusy(""); }
+			};
 			const onAsk = (event) => setAsk(event && event.target ? event.target.value : "");
 			const onTarget = (event) => setTarget(event && event.target ? event.target.value : "");
 			const sendAsk = async () => {
@@ -1078,14 +1109,46 @@ srcNew: "new"
 						const opts = [["", d.default ? tr("destDefault") + "（" + d.default + "）" : tr("destDefault")]]
 							.concat((d.groups || []).map((n) => ["group:" + n, "群：" + n]))
 							.concat((d.bots || []).map((n) => ["bot:" + n, "Bot：" + n]));
-						return react_jsx_runtime.jsx("select", {
+						const picker = react_jsx_runtime.jsx("select", {
 							className: "rfx-btn rfx-dest",
 							value: cur,
 							disabled: busy === r.name,
 							title: tr("destTitle"),
 							onChange: (event) => void setDest(r, event && event.target ? event.target.value : ""),
 							children: opts.map(([v, label]) => react_jsx_runtime.jsx("option", { value: v, children: label }, v))
-						});
+						}, "sel");
+						// 「叫醒」只对群有意义：私聊里没有人需要被点名，所以干脆不渲染这个控件
+						if (cur.indexOf("group:") !== 0) return picker;
+						const groupName = cur.slice(6);
+						const roster = (d.groupMembers && d.groupMembers[groupName]) || [];
+						const picked = (r.wakeTo && r.wakeTo.mentions) || [];
+						const summaryText = picked.length ? tr("destMentions") + " " + picked.length : tr("destMentions");
+						return react_jsx_runtime.jsxs("span", { className: "rfx-destCell", children: [picker,
+							react_jsx_runtime.jsxs("details", {
+								className: "rfx-mentions",
+								children: [
+									react_jsx_runtime.jsx("summary", { className: "rfx-btn", title: tr("destMentionsTitle"), children: summaryText }, "s"),
+									roster.length
+										? react_jsx_runtime.jsx("div", { className: "rfx-mentionsList", children: roster.map((m) => react_jsx_runtime.jsx("label", {
+												className: "rfx-mentionItem",
+												children: [
+													react_jsx_runtime.jsx("input", {
+														type: "checkbox",
+														checked: picked.indexOf(m.id) >= 0,
+														disabled: busy === r.name,
+														onChange: (event) => {
+															const on = Boolean(event && event.target && event.target.checked);
+															const next = on ? picked.concat([m.id]) : picked.filter((x) => x !== m.id);
+															void setMentions(r, next);
+														}
+													}, "c"),
+													m.name
+												]
+											}, m.id)) })
+										: react_jsx_runtime.jsx("div", { className: "rfx-mentionEmpty", children: tr("destMentionsEmpty") }, "e")
+								]
+							}, "m")
+						] }, "cell");
 					})() }, "d"),
 					react_jsx_runtime.jsx("td", { className: "rfx-td", children: react_jsx_runtime.jsxs("span", { className: "rfx-rowBtns", children: [
 						react_jsx_runtime.jsx("button", {

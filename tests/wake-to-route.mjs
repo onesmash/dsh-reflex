@@ -19,7 +19,7 @@ mkdirSync(join(home, 'collectors'), { recursive: true })
 mkdirSync(join(home, 'targets'), { recursive: true })
 writeFileSync(join(home, 'state.json'), JSON.stringify({
   bots: { b_chief: { name: 'Chief', sessionId: 's-chief' }, b_hold: { name: '持仓管家', sessionId: 's-hold' } },
-  rooms: { roomA: { name: '美股持仓' } },
+  rooms: { roomA: { name: '美股持仓', members: ['b_chief', 'b_hold'] } },
 }), 'utf8')
 
 const noop = () => {}
@@ -119,6 +119,45 @@ const ok = (name, cond, extra = '') => {
   const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'bot', name: '查无此Bot' } })
   ok('坏 Bot：400', r.status === 400)
   ok('坏 Bot：消息点名', /没有这个 Bot/.test(r.body.error ?? ''), r.body.error)
+}
+
+// ⑥ 群 + 叫醒名单（存成员 id）：落盘、回读、destinations 供得出成员表
+{
+  const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'group', name: '美股持仓', mentions: ['b_hold'] } })
+  const env = readEnv()
+  ok('叫醒：ok=true', r.status === 200 && r.body.ok === true, JSON.stringify(r.body).slice(0, 160))
+  ok('叫醒：env.wakeTo 带 mentions', JSON.stringify(env.wakeTo?.mentions) === JSON.stringify(['b_hold']), JSON.stringify(env.wakeTo))
+  ok('叫醒：display 带名字', /持仓管家/.test(r.body.display ?? ''), r.body.display)
+  const row = (r.body.sources ?? []).find((x) => x.name === 'demo')
+  ok('叫醒：list 回读 mentions', JSON.stringify(row?.wakeTo?.mentions) === JSON.stringify(['b_hold']), JSON.stringify(row?.wakeTo))
+  const gm = r.body.destinations?.groupMembers?.['美股持仓'] ?? []
+  ok('叫醒：destinations 带群成员表', gm.some((m) => m.id === 'b_hold' && m.name === '持仓管家'), JSON.stringify(gm))
+  ok('叫醒：其它键仍原样', env.displayName === '原样保留' && env.interruptAlways === true)
+}
+
+// ⑦ 名单里有不在该群的人：400 + 人话 + 文件不动
+{
+  const before = readFileSync(envPath, 'utf8')
+  const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'group', name: '美股持仓', mentions: ['b_nobody'] } })
+  ok('坏成员：400', r.status === 400, String(r.status))
+  ok('坏成员：消息点名', /不在「美股持仓」里/.test(r.body.error ?? ''), r.body.error)
+  ok('坏成员：现有成员也列出来', /持仓管家|Chief/.test(r.body.error ?? ''), r.body.error)
+  ok('坏成员：文件未改', readFileSync(envPath, 'utf8') === before)
+}
+
+// ⑧ 私聊目标带叫醒名单：拒绝（私聊没有「叫醒谁」）
+{
+  const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'bot', name: 'Chief', mentions: ['b_hold'] } })
+  ok('私聊带名单：400', r.status === 400, String(r.status))
+  ok('私聊带名单：说清原因', /群/.test(r.body.error ?? ''), r.body.error)
+}
+
+// ⑨ 退回群但不带名单：mentions 必须被删掉，不能留空数组
+{
+  const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'group', name: '美股持仓' } })
+  const env = readEnv()
+  ok('清名单：ok=true', r.body.ok === true)
+  ok('清名单：mentions 键消失', !('mentions' in (env.wakeTo ?? {})), JSON.stringify(env.wakeTo))
 }
 
 if (process.exitCode === undefined) console.log(`✔ wake-to-route: ${pass} 条断言全过`)

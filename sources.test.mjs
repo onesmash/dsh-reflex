@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
-import { scanSources, setPaused, respondToOp, buildDelegatePrompt, buildTunePrompt, TUNE_PREFERENCE_MAX, BUILTIN_SOURCES, SOURCE_ROUTE, SOURCE_ROUTE_CLIENT, normalizeWakeTo, applyWakeToToEnvText, wakeToDisplay } from './sources.mjs'
+import { scanSources, setPaused, respondToOp, buildDelegatePrompt, buildTunePrompt, TUNE_PREFERENCE_MAX, BUILTIN_SOURCES, SOURCE_ROUTE, SOURCE_ROUTE_CLIENT, normalizeWakeTo, applyWakeToToEnvText, wakeToDisplay, escapeAtMentions, renderMentionHead, applyGroupMentions } from './sources.mjs'
 
 const tempRoot = () => mkdtempSync(join(tmpdir(), 'reflex-sources-'))
 
@@ -267,4 +267,107 @@ test('P-W3 显示：三种状态在界面上必须能分开读', () => {
   assert.match(wakeToDisplay({ kind: 'group', name: '美股持仓' }), /美股持仓/)
   assert.match(wakeToDisplay({ kind: 'group', name: '美股持仓' }), /群/)
   assert.match(wakeToDisplay({ kind: 'bot', name: 'Chief' }), /Chief/)
+})
+
+
+// ---------- P-W5..P-W8：群投递可以带「叫醒名单」（2026-11-28） ----------
+// 名单里存的是成员 id（state.bots 的键 / room.members 的元素），不是名字：
+// 名字会改，id 不会；渲染时再把 id 换成【当前】名字。
+
+test('P-W5 叫醒名单：只认成员 id、去重、最多 8 个', () => {
+  assert.deepEqual(
+    normalizeWakeTo({ kind: 'group', name: '美股持仓', mentions: ['session-a', 'session-b', 'session-a'] }),
+    { kind: 'group', name: '美股持仓', mentions: ['session-a', 'session-b'] })
+  // 空数组等于没配，不许落一个空 key
+  assert.deepEqual(normalizeWakeTo({ kind: 'group', name: '美股持仓', mentions: [] }), { kind: 'group', name: '美股持仓' })
+  assert.deepEqual(normalizeWakeTo({ kind: 'group', name: '美股持仓', mentions: undefined }), { kind: 'group', name: '美股持仓' })
+})
+
+test('P-W6 叫醒名单的四种坏输入必须报错（不是静默丢弃）', () => {
+  const bads = [
+    'session-a',                              // 不是数组
+    [123],                                    // 不是字符串
+    ['has space'],                            // 形状不像 id
+    ['x'.repeat(200)],                        // 超长
+    Array.from({ length: 9 }, (_, i) => 's' + i), // 超过 8 个
+  ]
+  for (const bad of bads) {
+    assert.throws(() => normalizeWakeTo({ kind: 'group', name: '美股持仓', mentions: bad }), /叫醒|mentions|成员|id/, JSON.stringify(bad))
+  }
+})
+
+test('P-W7 私聊目标不许带叫醒名单：私聊没有「叫醒谁」这回事', () => {
+  assert.throws(() => normalizeWakeTo({ kind: 'bot', name: 'Chief', mentions: ['session-a'] }), /群/)
+})
+
+test('P-W8 显示：群带人数；清空时 mentions 跟着 wakeTo 一起消失', () => {
+  assert.equal(wakeToDisplay({ kind: 'group', name: '美股持仓' }), '群：美股持仓')
+  assert.equal(wakeToDisplay({ kind: 'group', name: '美股持仓', mentions: ['a', 'b'] }), '群：美股持仓 @2 人')
+  assert.equal(wakeToDisplay(null), '默认（跟随宿主）')
+  const t1 = applyWakeToToEnvText('{"displayName":"X"}', { kind: 'group', name: '美股持仓', mentions: ['session-a'] })
+  assert.deepEqual(JSON.parse(t1).wakeTo, { kind: 'group', name: '美股持仓', mentions: ['session-a'] })
+  assert.equal(JSON.parse(t1).displayName, 'X')
+  const t2 = applyWakeToToEnvText(t1, { kind: 'group', name: '美股持仓' })
+  assert.ok(!('mentions' in JSON.parse(t2).wakeTo), '改回不带名单时必须把 mentions 删掉，不能留空数组')
+})
+
+test('P-W9 正文转义：只转会被群解析成「叫醒」的 @，别的字符不动', () => {
+  const names = ['风控纪律', 'Chief', '持仓管家']
+  // 会被解析 → 必须转义（换成全角 ＠）
+  const a = escapeAtMentions('请 @风控纪律 看一眼', names)
+  assert.equal(a.n, 1)
+  assert.ok(a.text.includes('＠风控纪律'), a.text)
+  assert.ok(!a.text.includes('@风控纪律'), a.text)
+  // 会被解析（ds-bot 的「后面不许接字母」只认 ASCII，中文后缀不算续字）→ 必须转义
+  assert.equal(escapeAtMentions('@风控纪律副手', names).n, 1)
+  // 不应解析 → 逐字不动
+  for (const keep of ['a@b.com', '邮箱 a@Chief', '`@风控纪律`', '```\n@风控纪律\n```']) {
+    const r = escapeAtMentions(keep, names)
+    assert.equal(r.text, keep, `不该转义却动了: ${keep} → ${r.text}`)
+  }
+  // @all/@所有人 同样会叫醒全体，必须一起转义
+  assert.equal(escapeAtMentions('@所有人 看这里', names).n, 1)
+  assert.equal(escapeAtMentions('@all', names).n, 1)
+})
+
+test('P-W10 叫醒行：有人叫就点名，没人可叫必须出显式警告', () => {
+  assert.equal(renderMentionHead(['风控纪律', '持仓管家'], []), '@风控纪律 @持仓管家')
+  const warn = renderMentionHead([], ['session-deadbeef'])
+  assert.match(warn, /⚠️/)
+  assert.match(warn, /已不在群内/)
+  assert.equal(renderMentionHead([], []), '')
+})
+
+
+test('P-W11 对拍：本机转义规则必须与 ds-bot 真正用的解析器一致', async () => {
+  let mentionSpans
+  try {
+    ;({ mentionSpans } = await import('/Users/xuhui/.dsh/profiles/desktop/node_modules/ds-bot/src/shared/mentions.js'))
+  } catch {
+    console.log('  （未判定：本机没有 ds-bot 的 mentions.js，跳过对拍）')
+    return
+  }
+  const bots = [{ name: '风控纪律' }, { name: 'Chief' }, { name: '持仓管家' }, { name: 'Mi' }, { name: 'MiniMax' }]
+  const names = bots.map((b) => b.name)
+  const probes = [
+    '@风控纪律 看下', 'a@b.com', '邮箱 a@Chief', '@风控纪律副手', '@Chief。', '`@Chief`',
+    '@MiniMax 和 @Mi', '@所有人 看', '@all 看', 'me@持仓管家.com', '@持仓管家、@风控纪律',
+    '```\n@Chief\n```', '[x](https://a/@Chief)', '正文没有点名',
+  ]
+  for (const probe of probes) {
+    const parsed = mentionSpans(probe, bots).length
+    const escaped = escapeAtMentions(probe, names)
+    assert.equal(escaped.n, parsed, `对拍不一致：「${probe}」解析 ${parsed} 个，转义 ${escaped.n} 个`)
+    assert.equal(mentionSpans(escaped.text, bots).length, 0, `转义后仍会被解析：「${probe}」→「${escaped.text}」`)
+  }
+})
+
+test('P-W12 拼装顺序：先转义正文，再拼叫醒行（否则自己那行也被转义，一个人都叫不到）', () => {
+  const body = '[L1] 1 条\n正文里提到 @风控纪律 会被转义'
+  const r = applyGroupMentions(body, ['风控纪律', '持仓管家'], ['持仓管家'], [])
+  assert.equal(r.escaped, 1)
+  assert.ok(r.text.startsWith('@持仓管家\n'), r.text)      // 自己那行必须是 ASCII @
+  assert.ok(r.text.includes('＠风控纪律'), r.text)          // 正文里那处被转义
+  // 反证：若先拼后转，头部会变成 ＠持仓管家 —— 这条断言就是钉住顺序的
+  assert.ok(!r.text.includes('＠持仓管家'), r.text)
 })

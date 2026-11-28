@@ -33,6 +33,9 @@ import {
   normalizeWakeTo,
   applyWakeToToEnvText,
   wakeToDisplay,
+  escapeAtMentions,
+  renderMentionHead,
+  applyGroupMentions,
 } from './sources.mjs'
 import { promisify, format } from 'node:util'
 import { randomUUID, createHash } from 'node:crypto'
@@ -1030,7 +1033,7 @@ function install(rt, ctx, cfg) {
 
   // 排版信封 —— 由插件负责, 脚本只出 items[].title/body。
   // "其中 N 条为冷却期累积 / 跨 N 轮扫描" 这类信息来自插件跨轮统计, 脚本不可能知道。
-  function renderScriptTarget(displayName, ctx, extra, wakeKey) {
+  function renderScriptTarget(displayName, ctx, extra, wakeKey, wakeTo) {
     const items = ctx.items ?? []
     const parts = [`[分层智能体·L1·${displayName}] ${items.length ? `${items.length} 条值得关注` : '需要关注'}`]
     const meta = []
@@ -1070,7 +1073,26 @@ function install(rt, ctx, cfg) {
     // 于 2026-11-13 移除：实测 107 条 item 标签对 8 条批级，批级已被取代；且批级
     // 语义是「这批里有没有好东西」，会把批内垃圾记成正例特征。唤醒级「这次好不好」
     // 由 wake_ledger 从日志+会话反推，不需人工再标一遍。
-    return parts.join('\n')
+    let text = parts.join('\n')
+    // 投进群且配了叫醒名单时：
+    //   ① 正文里会被群解析成「叫醒」的 @ 必须转义（条目正文也可能带成员名）；
+    //   ② 我们自己插的那行 @当前名 保持 ASCII @。
+    // 顺序不能反：先转义正文、再拼叫醒行，否则自己那行也会被转义掉。
+    if (wakeTo && wakeTo.kind === 'group' && (wakeTo.mentions?.length ?? 0)) {
+      const members = groupMemberMap()[wakeTo.name] ?? []
+      const byId = new Map(members.map((m) => [m.id, m.name]))
+      const found = []
+      const missing = []
+      for (const id of wakeTo.mentions) {
+        const nm = byId.get(id)
+        if (nm) found.push(nm)
+        else missing.push(id)
+      }
+      const applied = applyGroupMentions(text, botTargets().map((b) => b.name), found, missing)
+      if (applied.escaped) log(`render ${displayName}: 转义正文 @ ${applied.escaped} 处（避免误叫醒）`)
+      text = applied.text
+    }
+    return text
   }
 
   // ---------- L1: 增量读事实 (持久化游标 cursor.json, 跨重启不重读历史) ----------
@@ -1369,7 +1391,7 @@ function install(rt, ctx, cfg) {
         // 暂存条目的保鲜期: 流式源要短(旧句子补投没意义), 事件型源缺省不过期。
         pendingMaxAgeMs: Number(t.pendingMaxAgeMs ?? 0),
         mergeCtx: (prev, next) => mergeScriptDecisions(prev, next, Number(t.maxItems ?? cfg.l1?.maxItems ?? DEFAULT_MAX_ITEMS), Number(t.pendingMaxAgeMs ?? 0)),
-        render: (ctx, extra) => renderScriptTarget(t.displayName ?? key, ctx, extra, ctx?.__wakeKey),
+        render: (ctx, extra) => renderScriptTarget(t.displayName ?? key, ctx, extra, ctx?.__wakeKey, t.wakeTo),
       }]))
     ALL_TARGETS = { ...TARGETS, ...scriptTargetAdapters }
   }
@@ -1563,6 +1585,27 @@ function install(rt, ctx, cfg) {
     return scanSources(collectorsDir, { targetsDir }).map((row) => ({ ...row, ...factsStat(row.name) }))
   }
   /** 界面「投递目标」下拉的可选项：群（来自 rooms）+ Bot（来自 state.bots）+ 默认。 */
+  /**
+   * 群名 → 成员 [{id,name}]。id 是 state.bots 的键，也正好是 room.members 的元素
+   * （所以「成员」与「id」是同一空间，配置里存 id 就能抗改名）。
+   */
+  function groupMemberMap() {
+    try {
+      const state = JSON.parse(readFileSync(cfg.statePath, 'utf8'))
+      const byId = new Map(Object.entries(state.bots ?? {}).map(([id, b]) => [id, b?.name]))
+      const out = {}
+      for (const room of Object.values(state.rooms ?? {})) {
+        const name = typeof room?.name === 'string' ? room.name.trim() : ''
+        if (!name) continue
+        out[name] = (room.members ?? []).map((id) => ({ id, name: byId.get(id) })).filter((m) => m.name)
+      }
+      return out
+    } catch (e) {
+      log(`groupMemberMap error: ${e.message}`)
+      return {}
+    }
+  }
+
   function wakeDestinations() {
     const groups = []
     try {
@@ -1574,7 +1617,7 @@ function install(rt, ctx, cfg) {
       }
     } catch (e) { log(`wakeDestinations rooms error: ${e.message}`) }
     groups.sort((a, b) => a.localeCompare(b))
-    return { groups, bots: botTargets().map((b) => b.name), default: cfg.l1.targetBot }
+    return { groups, bots: botTargets().map((b) => b.name), default: cfg.l1.targetBot, groupMembers: groupMemberMap() }
   }
 
   /**
@@ -1597,16 +1640,29 @@ function install(rt, ctx, cfg) {
     if (wakeTo?.kind === 'bot' && !dest.bots.includes(wakeTo.name)) {
       throw new Error(`没有这个 Bot：${wakeTo.name}（现在有：${dest.bots.join('、') || '无'}）`)
     }
+    // 叫醒名单必须逐 id 命中该群【当前】成员：写一个不在群里的 id，等于配了个永远不生效的点名。
+    const members = wakeTo?.kind === 'group' ? (dest.groupMembers?.[wakeTo.name] ?? []) : []
+    if (wakeTo?.kind === 'group' && wakeTo.mentions?.length) {
+      const known = new Set(members.map((m) => m.id))
+      const bad = wakeTo.mentions.filter((id) => !known.has(id))
+      if (bad.length) {
+        throw new Error(`这些成员不在「${wakeTo.name}」里：${bad.join('、')}（现在有：${members.map((m) => m.name).join('、') || '无'}）`)
+      }
+    }
+    const nameOf = new Map(members.map((m) => [m.id, m.name]))
+    const display = wakeTo?.kind === 'group' && wakeTo.mentions?.length
+      ? `${wakeToDisplay(wakeTo)}（${wakeTo.mentions.map((id) => nameOf.get(id) ?? id).join('、')}）`
+      : wakeToDisplay(wakeTo)
     const envFile = join(targetsDir, `${name}.env.json`)
     const prevText = existsSync(envFile) ? readFileSync(envFile, 'utf8') : '{}\n'
     const nextText = applyWakeToToEnvText(prevText, wakeTo)
     const tmp = `${envFile}.tmp-${process.pid}`
     writeFileSync(tmp, nextText, { encoding: 'utf8', mode: 0o600 })
     renameSync(tmp, envFile)
-    log(`targets: ${name} wakeTo → ${wakeToDisplay(wakeTo)}`)
+    log(`targets: ${name} wakeTo → ${display}`)
     // mtime 变了 → discoverySig 变化 → 下一轮重装载，不用重启 DSH
     refreshDiscovery()
-    return { name, wakeTo, display: wakeToDisplay(wakeTo) }
+    return { name, wakeTo, display }
   }
 
   function builtinRows() {
