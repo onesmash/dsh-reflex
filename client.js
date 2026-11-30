@@ -20,6 +20,13 @@ window.__ModuleLoader__.load({
 			jevBaseUrlHint: "TypeSafe: https://api.typesafe.ai ｜ OpenRouter: https://openrouter.ai/api ｜ Vercel: https://ai-gateway.vercel.sh/typesafe/v1 ｜ 本地: http://127.0.0.1:30001",
 			jevModel: "Jev 模型",
 			jevModelHint: "TypeSafe/local: jev-latest ｜ OpenRouter: typesafe/jev-1.13 ｜ Vercel: typesafe-ai/jev。生产环境请钉住具体版本。",
+			cfgTitle: "判定后端",
+			cfgShow: "展开配置",
+			cfgHide: "收起",
+			cfgNow: "当前",
+			cfgSummaryUnknown: "读不到当前配置",
+			cfgBackendDefault: "semif（本地模型，默认）",
+			cfgNoHook: "宿主没有提供配置表单接口，无法在这里修改 —— 请到设置 → 插件 → 分层智能体 里改。",
 			apiKey: "Jev API key",
 			apiKeyHint: "存进 DSH 的凭据存储(只有上行写入, 没有读回路径)。插件从凭据文件的 refs 段按 JEV_API_KEY 读取。",
 			apiKeySet: "已设置",
@@ -181,6 +188,13 @@ window.__ModuleLoader__.load({
 			jevBaseUrlHint: "TypeSafe: https://api.typesafe.ai | OpenRouter: https://openrouter.ai/api | Vercel: https://ai-gateway.vercel.sh/typesafe/v1 | local: http://127.0.0.1:30001",
 			jevModel: "Jev model",
 			jevModelHint: "TypeSafe/local: jev-latest | OpenRouter: typesafe/jev-1.13 | Vercel: typesafe-ai/jev. Pin a version in production.",
+			cfgTitle: "Decision backend",
+			cfgShow: "Configure",
+			cfgHide: "Collapse",
+			cfgNow: "Current",
+			cfgSummaryUnknown: "Current settings unavailable",
+			cfgBackendDefault: "semif (local model, default)",
+			cfgNoHook: "The host does not offer a settings form here — change it under Settings → Plugins → Layered Agent.",
 			apiKey: "Jev API key",
 			apiKeyHint: "Stored in DSH's credential store (write-only: no read path returns it). The plugin reads it from the credentials file's refs section under JEV_API_KEY.",
 			apiKeySet: "Set",
@@ -446,81 +460,6 @@ window.__ModuleLoader__.load({
 			}
 		};
 
-		/**
-		 * 配置卡片。
-		 * `view` 由插件页决定：'summary' 画一行摘要（组合包卡片用），否则画表单。
-		 */
-		function Card(props) {
-			const { t } = props;
-			const state = props.useCard((snapshot) => snapshot);
-			// 保存失败时把【真实原因】显出来。
-			// 为什么需要: 上游 SettingsFormModel 的 save() 是
-			//   try { ... } catch (_error) { this.failed = true }
-			// —— 异常被丢弃, 只留一个布尔, 界面只显示一句笼统的"保存失败"。
-			// 在 desktop 版里没有开发者工具可以看, 于是失败原因完全不可达。
-			// 这里包一层把 message 抓出来渲染, 否则只能靠猜。
-			const [saveError, setSaveError] = react.useState("");
-			const save = async () => {
-				setSaveError("");
-				try {
-					await props.save();
-				} catch (error) {
-					setSaveError(error && error.message ? error.message : String(error));
-				}
-			};
-			if (props.view === "summary") return t("description");
-			const disabled = !state.writable;
-			// 只在【真有问题】时显示诊断: 不可写(保存按钮会静默失效), 或 mutate 报错。
-			// 原来无条件显示 "writable=... | scopeWritable=..." —— 那是排查期的残留:
-			// 正常用户看到一行红色技术文字只是噪音, 而且它硬编码英文、不跟随界面语言。
-			const diagBits = [];
-			if (!state.writable) diagBits.push(t("readOnly"));
-			if (state.diag) diagBits.push(state.diag);
-			const diagLine = diagBits.length
-				? (0, react_jsx_runtime.jsx)("p", {
-					style: { color: "#c0392b", whiteSpace: "pre-wrap", fontSize: "12px" },
-					children: diagBits.join("\n")
-				})
-				: null;
-			const text = (id, key, label, hint) =>
-				(0, react_jsx_runtime.jsx)(ui.SettingsValueField, {
-					id,
-					label,
-					hint,
-					overriddenLabel: t("overridden"),
-					resetLabel: t("reset"),
-					disabled,
-					...state[key],
-					onEdit: (v) => props.edit(key, v),
-					onReset: () => props.resetField(key)
-				});
-			return (0, react_jsx_runtime.jsxs)(ui.SettingsForm, {
-				labels: formLabels(t),
-				state,
-				onSave: save,
-				onDiscard: props.discard,
-				children: [
-					text("layered-decide-backend", "backend", t("backend"), t("backendHint")),
-					text("layered-decide-baseurl", "jevBaseUrl", t("jevBaseUrl"), t("jevBaseUrlHint")),
-					text("layered-decide-model", "jevModel", t("jevModel"), t("jevModelHint")),
-					(0, react_jsx_runtime.jsx)(ui.SettingsSecretField, {
-						id: "layered-decide-apikey",
-						label: t("apiKey"),
-						hint: t("apiKeyHint"),
-						disabled: !state.apiKeyWritable,
-						text: state.apiKey ? state.apiKey.text : "",
-						configured: state.apiKeyConfigured,
-						stateLabel: state.apiKeyConfigured ? t("apiKeySet") : t("apiKeyUnset"),
-						onEdit: (v) => props.edit(API_KEY_FIELD, v)
-					}),
-					saveError
-						? (0, react_jsx_runtime.jsx)("p", { style: { color: "#c0392b", whiteSpace: "pre-wrap" },
-							children: t("saveError") + "\n" + saveError })
-						: null,
-					diagLine
-				]
-			});
-		}
 		//#endregion
 
 		//#region sources page
@@ -738,7 +677,7 @@ srcNew: "new"
 .rfx-headActions{display:flex;align-items:center;gap:8px;flex:none}
 .rfx-body{flex:1;min-height:0;overflow:auto;padding:0 0 8px}
 .rfx-ask{margin:16px 0 4px;padding:14px;border:1px solid var(--rfx-line);border-radius:var(--dsw-radius-md,10px);background:var(--rfx-panel)}
-.rfx-askTitle{margin:0 0 9px;font-size:13px;font-weight:600}
+.rfx-cfg{margin:16px 0 8px;padding:0;border:1px solid var(--rfx-line);border-radius:var(--dsw-radius-md,10px);background:var(--rfx-card);overflow:hidden}.rfx-cfgHead{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px}.rfx-cfgHeadText{min-width:0;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.rfx-cfgTitle{margin:0;font-size:13px;font-weight:600;line-height:1.4}.rfx-cfgNow{margin:0;font-size:12px;line-height:1.4;color:var(--rfx-ink3);font-variant-numeric:tabular-nums}.rfx-cfgToggle{flex:none}.rfx-cfgBody{padding:0 14px 14px;border-top:1px solid var(--rfx-line)}.rfx-cfgNote{margin:12px 0 0;font-size:12.5px;line-height:1.55;color:var(--rfx-ink3)}.rfx-askTitle{margin:0 0 9px;font-size:13px;font-weight:600}
 .rfx-askRow{display:flex;align-items:center;gap:8px}.rfx-targetWrap{display:inline-flex;align-items:center;gap:6px;flex:none}.rfx-targetLabel{font-size:12.5px;color:var(--rfx-ink3);white-space:nowrap}.rfx-target{width:auto;min-width:132px;max-width:220px;padding-right:26px;cursor:pointer}
 .rfx-input{box-sizing:border-box;width:100%;font:inherit;font-size:13px;padding:8px 10px;min-height:36px;border-radius:var(--dsw-radius-sm,8px);border:1px solid var(--rfx-line2);background:var(--rfx-card);color:inherit;transition:border-color 140ms ease,box-shadow 140ms ease}
 .rfx-input::placeholder{color:var(--rfx-ink3)}
@@ -986,6 +925,17 @@ srcNew: "new"
 		function SourcesPage(props) {
 			const t = typeof props.t === "function" ? props.t : (k) => k;
 			const tr = (k) => srcText(t, k);
+			// 判定后端就地可配：配置表单原先只挂在「插件详情页」的 plugins.row.config 槽，
+			// 要先进设置 → 插件 → dsh-reflex 才能看到。而这一页是日常入口，改后端的人
+			// 恰恰是看这一页的人。2026-11-30 起插件详情页那份已删除，这里是唯一入口。
+			// 读状态用宿主注入的 hook（官方 settings-shell 同款）：inject() 把 store 交给
+			// hooks.card，宿主把它变成 props.useCard。自己造 useSyncExternalStore 会绕开
+			// 宿主对订阅与卸载的管理。
+			const useCard = typeof props.useCard === "function" ? props.useCard : null;
+			const cardState = useCard ? useCard((snapshot) => snapshot) : null;
+			const [cfgOpen, setCfgOpen] = react.useState(false);
+			// 卡片所在行没被服务时（插件被禁用/未加载），明确说"不可配置"，不显示空表单。
+			const cfgAvailable = !!(cardState && cardState.available !== false);
 			// 首帧就用缓存：useState 只认第一次传进去的值，所以这里不是「每次渲染都新建」的浪费，
 			// 而是「挂载时把上次的表直接铺出来」。写成惰性初始化（传函数）在宿主与测试桩里语义不一致，不划算。
 			const [view, setView] = react.useState(listCache
@@ -1280,6 +1230,59 @@ srcNew: "new"
 				] }, r.name);
 			};
 
+			// 收起时的一行现状：改之前先能看清现在是什么，不用展开去找。
+			// 后端为空的语义是「沿用 target 自己的默认（semif）」，要写成一句话，
+			// 不能显示成空字符串（用户会以为没配好）。
+			const cfgSummary = (tr2, state) => {
+				if (!state) return tr2("cfgSummaryUnknown");
+				const raw = state.backend ? String(state.backend.text || "").trim() : "";
+				const name = raw === "" ? tr2("cfgBackendDefault") : raw;
+				const model = state.jevModel ? String(state.jevModel.text || "").trim() : "";
+				// 只有走托管/本地端点时模型才有意义；semif 下不提模型，免得误导。
+				const tail = raw === "" || raw === "semif" || model === "" ? "" : " · " + model;
+				return tr2("cfgNow") + " " + name + tail;
+			};
+
+			// 表单本体：与插件详情页共用同一个 CardController（props.useCard 绑定的那份 store），
+			// 所以两处改的是同一份草稿、同一份保存状态，不会出现「这边保存了那边还是旧的」。
+			const renderCfgForm = () => {
+				const state = cardState;
+				const disabled = !state.writable;
+				const field = (id, key, label, hint) =>
+					(0, react_jsx_runtime.jsx)(ui.SettingsValueField, {
+						id,
+						label,
+						hint,
+						overriddenLabel: t("overridden"),
+						resetLabel: t("reset"),
+						disabled,
+						...state[key],
+						onEdit: (v) => props.edit(key, v),
+						onReset: () => props.resetField(key)
+					});
+				return (0, react_jsx_runtime.jsxs)(ui.SettingsForm, {
+					labels: formLabels(t),
+					state,
+					onSave: () => void props.save(),
+					onDiscard: props.discard,
+					children: [
+						field("rfx-cfg-backend", "backend", t("backend"), t("backendHint")),
+						field("rfx-cfg-baseurl", "jevBaseUrl", t("jevBaseUrl"), t("jevBaseUrlHint")),
+						field("rfx-cfg-model", "jevModel", t("jevModel"), t("jevModelHint")),
+						(0, react_jsx_runtime.jsx)(ui.SettingsSecretField, {
+							id: "rfx-cfg-apikey",
+							label: t("apiKey"),
+							hint: t("apiKeyHint"),
+							disabled: !state.apiKeyWritable,
+							text: state.apiKey ? state.apiKey.text : "",
+							configured: state.apiKeyConfigured,
+							stateLabel: state.apiKeyConfigured ? t("apiKeySet") : t("apiKeyUnset"),
+							onEdit: (v) => props.edit(API_KEY_FIELD, v)
+						})
+					]
+				});
+			};
+
 			return react_jsx_runtime.jsxs("div", { className: "rfx-page", children: [
 				react_jsx_runtime.jsx("style", { children: SRC_CSS }, "css"),
 				react_jsx_runtime.jsxs("div", { className: "rfx-inner", children: [
@@ -1293,6 +1296,32 @@ srcNew: "new"
 						] })
 					] }),
 					hostTooOld ? react_jsx_runtime.jsx("p", { className: "rfx-saveMsg rfx-staleMsg", role: "status", children: tr("staleHost") }) : null,
+					// 判定后端：默认收起。它不是每次都要改的东西，展开才占位置 ——
+					// 收起时不显示任何表单元素，只一行摘要，避免把日常入口变成设置页。
+					react_jsx_runtime.jsxs("section", { className: "rfx-cfg", "aria-labelledby": "rfx-cfg-title", children: [
+						react_jsx_runtime.jsxs("div", { className: "rfx-cfgHead", children: [
+							react_jsx_runtime.jsxs("div", { className: "rfx-cfgHeadText", children: [
+								react_jsx_runtime.jsx("h2", { className: "rfx-cfgTitle", id: "rfx-cfg-title", children: t("cfgTitle") }),
+								react_jsx_runtime.jsx("p", { className: "rfx-cfgNow", children: cfgSummary(tr, cardState) })
+							] }),
+							react_jsx_runtime.jsx("button", {
+								type: "button",
+								className: "rfx-btn rfx-cfgToggle",
+								"aria-expanded": cfgOpen,
+								"aria-controls": "rfx-cfg-body",
+								onClick: () => setCfgOpen((v) => !v),
+								children: cfgOpen ? t("cfgHide") : t("cfgShow")
+							})
+						] }),
+						// 收起时不渲染表单（连 DOM 都不进），只留上面那行摘要。
+						cfgOpen ? react_jsx_runtime.jsx("div", { className: "rfx-cfgBody", id: "rfx-cfg-body", children:
+							!useCard
+								? react_jsx_runtime.jsx("p", { className: "rfx-cfgNote", role: "status", children: t("cfgNoHook") })
+								: !cfgAvailable
+									? react_jsx_runtime.jsx("p", { className: "rfx-cfgNote", role: "status", children: t("unavailable") })
+									: renderCfgForm()
+						}) : null
+					] }),
 					react_jsx_runtime.jsxs("div", { className: "rfx-body", children: [
 						react_jsx_runtime.jsxs("section", { className: "rfx-ask", "aria-labelledby": "rfx-ask-title", children: [
 							react_jsx_runtime.jsx("h2", { className: "rfx-askTitle", id: "rfx-ask-title", children: tr("addAskTitle") }),
@@ -1515,7 +1544,12 @@ srcNew: "new"
 			ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({
 				name: "main",
 				key: SRC_PANEL_ID,
-				locale: NS
+				locale: NS,
+				// 把配置卡片的 store 与动作一起注进来（官方 settings-shell 同款）：
+				// inject() 里的 hooks.card 会被宿主变成 props.useCard，页面因此能就地
+				// 渲染与插件详情页同一份草稿。不注的话页面拿不到表单状态，只能退回
+				// 「去设置里改」的提示 —— 那就等于这个功能没做。
+				inject: () => card.inject()
 			}, SourcesPage)), "dsh-reflex: sources page");
 			ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({
 				name: "sidebar.panellist",
@@ -1524,15 +1558,10 @@ srcNew: "new"
 				label: () => srcText(t, "srcNav"),
 				locale: NS
 			}, TriggerIcon)), "dsh-reflex: trigger nav");
-			ctx.effect(() => ctx.configForms.whileServed([ROW_NS], (served) => {
-				if (!served.has(ROW_NS)) return;
-				return ctx.slots.inject("plugins.row.config", () => ctx.slots.register({
-					name: "plugins.row.config",
-					key: "dsh-reflex#" + ROW_NS,
-					locale: NS,
-					inject: () => card.inject()
-				}, Card));
-			}), "dsh-reflex: config page");
+			// 原来这里还注册了 plugins.row.config（插件详情页里的那张配置卡）。
+			// 2026-11-30 删除：同一份表单已经在 Trigger 页顶部的「判定后端」区块里，
+			// 两个入口改同一份草稿，留着只会让人不知道该去哪个。CardController 本身保留 ——
+			// Trigger 页正是靠它的 inject() 拿 store。
 		}
 		//#endregion
 

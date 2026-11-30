@@ -41,6 +41,7 @@ const CASES = [
   'P37 旧宿主不认 preference 时不许报「已交给」：拿回执里的 prefApplied 比对',
   'P38 删除要先确认：弹窗列出会被移走的文件、默认不带走 target、确认才发 {op:"remove"}',
   'P39 删除确认框的无障碍与安全：dialog 标注齐、破坏性按钮单独标红、发送中不许再点、失败不关窗',
+  'P40 判定后端配置只有 Trigger 页一个入口，且收起时不渲染表单',
 ]
 
 let code
@@ -618,6 +619,63 @@ const runAsync = async () => {
     results.push([CASES[20], true, ''])
   } catch (e) { results.push([CASES[20], false, e && e.message]) }
 }
+
+// ⑫ 判定后端配置的入口唯一性（2026-11-30）。
+//    背景：这张表单原先只挂在插件详情页的 plugins.row.config 槽，入口太深，用户要求在
+//    Trigger 页就地可配。两处同时存在时改的是同一份草稿，用户不知道该去哪个 —— 于是
+//    插件详情页那份被删除。这条断言守的是「删干净了，且 Trigger 页真的能渲染」：
+//    没有它，把整块配置删光也全绿（删任何代码都不会有别的断言变红）。
+checkStack(CASES[11], () => {
+  const src = readFileSync(FILE, 'utf8')
+  // a) 插件详情页那份必须已经没有了（去掉注释再判，注释里提到这个名字是允许的）
+  const codeOnly = src.replace(/\/\/[^\n]*/g, '')
+  assert(!/plugins\.row\.config/.test(codeOnly), '插件详情页还注册着 plugins.row.config（配置有两个入口）')
+  assert(!/function Card\(props\)/.test(codeOnly), '还留着旧的 Card 组件')
+  // b) CardController 必须保留：Trigger 页靠它的 inject() 拿 store
+  assert(/new CardController\(/.test(codeOnly), 'CardController 被误删了（Trigger 页拿不到配置）')
+
+  // c) 收起态：标题/展开按钮在，但表单字段一个都不许进 DOM
+  const collapsed = nodesOf(mod.SourcesPage({ t: (k) => mod.zh[k] || k }))
+  const ids = collapsed.map((n) => n.props && n.props.id).filter(Boolean)
+  assert(!ids.includes('rfx-cfg-backend'), '收起时就把表单字段渲染出来了（默认收起失效）')
+  const text = textOf(mod.SourcesPage({ t: (k) => mod.zh[k] || k }))
+  assert(text.includes('判定后端'), '收起时看不到「判定后端」这一节')
+  assert(text.includes('展开配置'), '没有展开按钮，用户不知道这里可配')
+
+  // d) 展开态：临时把 useState 换成「布尔即为展开态」的桩，逼出表单
+  const originalUseState = react.useState
+  const CARD = {
+    available: true, writable: true, dirty: false, invalid: false, saving: false, failed: false,
+    backend: { text: 'jev', overridden: false },
+    jevBaseUrl: { text: 'https://x', overridden: false },
+    jevModel: { text: 'm', overridden: false },
+    apiKey: { text: '' }, apiKeyConfigured: true, apiKeyWritable: true, diag: '',
+  }
+  try {
+    react.useState = (init) => {
+      const v = typeof init === 'function' ? init() : init
+      // cfgOpen 是页面上唯一的布尔 state：让它一开始就是 true
+      if (typeof v === 'boolean') return [true, () => {}]
+      return [v, () => {}]
+    }
+    const openNodes = nodesOf(mod.SourcesPage({
+      t: (k) => mod.zh[k] || k,
+      useCard: () => CARD,
+      edit() {}, resetField() {}, save() {}, discard() {},
+    }))
+    const openIds = openNodes.map((n) => n.props && n.props.id).filter(Boolean)
+    for (const id of ['rfx-cfg-backend', 'rfx-cfg-baseurl', 'rfx-cfg-model', 'rfx-cfg-apikey']) {
+      assert(openIds.includes(id), `展开后缺字段 ${id}`)
+    }
+  } finally {
+    react.useState = originalUseState
+  }
+
+  // e) 宿主没给 useCard 时不能画空表单，且要说明去哪改
+  const noHookNodes = nodesOf(mod.SourcesPage({ t: (k) => mod.zh[k] || k }))
+  const noHookIds = noHookNodes.map((n) => n.props && n.props.id).filter(Boolean)
+  assert(!noHookIds.includes('rfx-cfg-backend'), '没有 useCard 时不该有表单')
+})
 
 await runAsync()
 
