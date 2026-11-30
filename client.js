@@ -1453,10 +1453,13 @@ srcNew: "new"
 										disabled: sending,
 										onChange: (event) => { if (typeof p.onAlsoTarget === "function") p.onAlsoTarget(!!(event && event.target && event.target.checked)); }
 									}),
+									// 数组里的元素必须有 key：宿主 runtime 在带兄弟的数组上会读 .key，
+									// 缺 key 时抛 "Cannot read properties of undefined (reading 'key')"，
+									// 而 slot 一旦崩就 abdicate，整个 main 面板变空白（不是只坏这一个弹窗）。
 									react_jsx_runtime.jsxs("span", { children: [
-										react_jsx_runtime.jsx("strong", { children: tr("delAlsoTarget").split("{name}").join(name) }),
-										react_jsx_runtime.jsx("br"),
-										react_jsx_runtime.jsx("span", { className: "rfx-muted", children: tr("delAlsoTargetHint") })
+										react_jsx_runtime.jsx("strong", { children: tr("delAlsoTarget").split("{name}").join(name) }, "s"),
+										react_jsx_runtime.jsx("br", {}, "br"),
+										react_jsx_runtime.jsx("span", { className: "rfx-muted", children: tr("delAlsoTargetHint") }, "h")
 									] })
 								]
 							}) : null,
