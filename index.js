@@ -107,6 +107,7 @@ const DEFAULTS = {
 // 只是为了让测试能截获"插件递给脚本的环境变量"(密钥注入必须可验证, 不能靠读代码相信)。
 let spawnImpl = spawn
 export function __setSpawnForTest(fn) { spawnImpl = fn }
+import { shouldWake, recordPushed } from './dedup.mjs'
 
 // ---------- 配置 schema ----------
 // 作用有两个:
@@ -1466,7 +1467,16 @@ function install(rt, ctx, cfg) {
       // 2026-11-14 实测：jev-friction 三条已在 16:55 投过并标注，21:00 又被当新事件推了一遍，
       // 因为「同状态超 30 分钟 → 视为重新关注」这条规则对事件型也是敞开的。
       // 判据由 target 自己的 env.json 声明：exactDedupe=true → 指纹相同即静默，不再看冷却期。
-      if (ALL_TARGETS?.[targetKey]?.exactDedupe) return false
+      //
+      // 2026-12-01：指纹相同这条**挡不住跨轮重复**——fp 只记「上一批」，
+      // 推 A 后推 B 就把 A 忘了，A 再来时 fp 与 {B} 不同，被判成新内容。
+      // 实测同一条推文 10:05 / 10:53 / 11:27 推了三次。所以 exactDedupe 的 target
+      // 改走条目级：只要这批 id 都推过，就不唤醒（dedup.mjs）。
+      if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
+        const ids = (fp?.ids ?? []).map(String).filter(Boolean)
+        if (ids.length > 0) return shouldWake(lastWake, targetKey, { ids })
+        return false
+      }
     }
     const cooldownMs = cfg.l1.cooldownMs ?? 30 * 60 * 1000
     if (Date.now() - (last.at ?? 0) < cooldownMs) return false
@@ -1993,6 +2003,11 @@ function install(rt, ctx, cfg) {
             const delivered = await wakeL2(target.render(ctx, `(${label})`), target.wakeTo, target.wakeMode)
             if (delivered) {
               saveLastWake({ ...(lastWake), [targetKey]: { fp, at: Date.now(), reason: label } })
+              // 条目级去重：记下「推过什么」，不只记「上一批是什么」
+              if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
+                const ids = (fp?.ids ?? []).map(String).filter(Boolean)
+                if (ids.length > 0) saveLastWake(recordPushed({ ...(lastWake) }, targetKey, { ids }, Date.now()))
+              }
               if (pending) savePending(targetKey, null)
             } else {
               // 没投出去就不能记指纹: 记了这条内容会被永久去重, 告警静默消失(踩过)。
@@ -2023,6 +2038,10 @@ function install(rt, ctx, cfg) {
             const delivered = await wakeL2(target.render(ctx, `(SemIf pYes=${d.pYes.toFixed(2)})`), target.wakeTo, target.wakeMode)
             if (delivered) {
               saveLastWake({ ...(lastWake), [targetKey]: { fp, at: Date.now(), reason: 'semif' } })
+              if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
+                const ids = (fp?.ids ?? []).map(String).filter(Boolean)
+                if (ids.length > 0) saveLastWake(recordPushed({ ...(lastWake) }, targetKey, { ids }, Date.now()))
+              }
               if (pending) savePending(targetKey, null)
             } else {
               savePending(targetKey, ctx)
