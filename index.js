@@ -453,6 +453,27 @@ function install(rt, ctx, cfg) {
     return false
   }
 
+  /**
+   * 这次投递要叫醒谁：`source.mentions = { ids, all }`，缺省 undefined = 谁都不叫。
+   *
+   * 为什么必须有这个值，而不是靠正文里的 @：ds-bot 的 openingCall() 只在
+   * mentionsOf() 拿到 source.mentions.ids 时才选得出 speaker，正文 @ 一律不解析。
+   * 所以「头部写了 @前沿研究」和「前沿研究真的被叫醒」是两件事，中间隔着这一个字段。
+   *
+   * 三条规则：
+   *   ① 私聊没有「叫醒谁」这回事 → undefined。
+   *   ② 配了 mentions → 原样奉上（配置层 setWakeToTarget 已逐 id 核过在群内）。
+   *   ③ 没配 mentions 的群 → 叫醒 admin。「没有 @ 也得有人回应」是用户定的：
+   *      群 mode=admin 时 admin 是唯一负责收口的人，谁都不叫等于这条告警白投。
+   */
+  function resolveWakeMentions(wakeTo) {
+    if (wakeTo?.kind !== 'group') return undefined
+    if (wakeTo.mentions?.length) return { ids: [...wakeTo.mentions], all: false }
+    const admin = (groupMemberMap()[wakeTo.name] ?? []).find((m) => m.admin)
+    if (admin) return { ids: [admin.id], all: false }
+    return undefined
+  }
+
   async function wakeL2Once(summary, wakeTo, mode) {
     try {
       const { sessionId, label } = resolveWakeTarget(wakeTo)
@@ -464,6 +485,7 @@ function install(rt, ctx, cfg) {
       const agent = resolved.agent
       // text 由 target.render 产出完整结构化通知; 这里不再加前缀 (原 'detected' 前缀已移入 render)
       const text = summary
+      const wakeMentions = resolveWakeMentions(wakeTo)
       const message = createUserMessageLike({
         content: [{ type: 'text', text }],
         // senderSessionId 是 ds-bot 渲染的硬前提, 不是可选元数据:
@@ -487,7 +509,14 @@ function install(rt, ctx, cfg) {
         //      把该轮所有 assistant/message 全部丢弃。实测 part 6 里 22 次唤醒、12 个轮次
         //      被标记，12 条回复没在界面上出现过。
         //   改成 'post' 后两条同时消失：画成气泡 + 不标记交换轮，回复照常显示。
-        source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: '分层智能体', senderSessionId: 'reflex-l1', roomId: sessionId, hop: 0 },
+        // source.mentions 决定「这一投叫醒谁」，必须真写进去：
+        //   ds-bot groups.js openingCall() 对 bot 发的 post 只有一条路能选出 speaker——
+        //   mentionsOf() 返回的 source.mentions.ids；返回 undefined 时直接 at([], 'visible')，
+        //   谁都不叫。正文里的 '@名字' 只是文本，openingSpeakers 永远不解析它
+        //   （源码注释原话：ordinary Bot replies never parse body @Name into new wakes）。
+        // 2026-12-01 实测：research-options 的头部写着 @前沿研究 @策略研究、两个 id 都在群内，
+        // 群账本却是 anchor(662) → round(from 662, to 662, passed [], 80ms) —— 开了就收，0 人发言。
+        source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: '分层智能体', senderSessionId: 'reflex-l1', roomId: sessionId, hop: 0, ...(wakeMentions !== undefined ? { mentions: wakeMentions } : {}) },
       })
       // 投递方式: followup 是排队(当前回合跑完才读), steer 是插话(打断当前回合立刻读)。
       // 缺省 followup —— 不打断正在进行的活。实时流(target 声明 wakeMode:"steer")才插话:
@@ -1597,8 +1626,10 @@ function install(rt, ctx, cfg) {
   }
   /** 界面「投递目标」下拉的可选项：群（来自 rooms）+ Bot（来自 state.bots）+ 默认。 */
   /**
-   * 群名 → 成员 [{id,name}]。id 是 state.bots 的键，也正好是 room.members 的元素
+   * 群名 → 成员 [{id,name,admin}]。id 是 state.bots 的键，也正好是 room.members 的元素
    * （所以「成员」与「id」是同一空间，配置里存 id 就能抗改名）。
+   *
+   * 带 admin 标记是为了 resolveWakeMentions：群没配叫醒名单时，得叫醒唯一能收口的那个人。
    */
   function groupMemberMap() {
     try {
@@ -1608,7 +1639,9 @@ function install(rt, ctx, cfg) {
       for (const room of Object.values(state.rooms ?? {})) {
         const name = typeof room?.name === 'string' ? room.name.trim() : ''
         if (!name) continue
-        out[name] = (room.members ?? []).map((id) => ({ id, name: byId.get(id) })).filter((m) => m.name)
+        out[name] = (room.members ?? [])
+          .map((id) => ({ id, name: byId.get(id), admin: room.admin === id }))
+          .filter((m) => m.name)
       }
       return out
     } catch (e) {
