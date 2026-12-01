@@ -15,9 +15,19 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { guardSelf } from './guard-self.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FILE = join(HERE, '..', 'client.js')
+
+// 自检守卫：确认这条断言的关键规则还在。
+// 为什么：agent 改实现改不动时会去改检查器。规则被删/改弱 ⟹ 这里 FATAL，不许静默变绿。
+
+guardSelf('check-jsx-keys', {
+  '必须存在：无参 jsx 调用检测': /jsxs?\(\s*"[a-zA-Z0-9]+"\s*\)/,
+  '必须存在：候选为零时 exit 2': /process\.exit\(2\)/,
+  '必须存在：违规时 exit 1': /process\.exit\(1\)/,
+}, fileURLToPath(import.meta.url), 3)
 
 let src
 try { src = readFileSync(FILE, 'utf8') } catch { console.error(`未校验：读不到 ${FILE}`); process.exit(2) }
