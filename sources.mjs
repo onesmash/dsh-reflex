@@ -654,6 +654,14 @@ if [ ! -s "$RAW" ]; then
   exit 1
 fi
 
+# 为什么有这一段: 采集器可能"吐了部分结果但退出非 0"（例如 pr-watch 的 exit "$FAILED"）。
+# 那种情况下上面的判据不成立（RAW 非空），stderr 就永远不会被打印，而承载它的临时目录
+# 会被 trap 删掉 —— 真正的错误原因在日志里只剩一句 "Command failed"，永久丢失。
+if [ "$CMD_RC" != "0" ] && [ -s "$WORK/stderr.txt" ]; then
+  printf '[${spec.name}] 采集命令退出 %s（有输出，按部分结果继续）\\n' "$CMD_RC" >&2
+  tail -3 "$WORK/stderr.txt" >&2 2>/dev/null || true
+fi
+
 python3 - "$RAW" "$STATE" "${scan}" "$CMD_RC" <<'PY'
 import hashlib, json, os, sys
 
