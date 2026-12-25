@@ -22,6 +22,21 @@ writeFileSync(join(home, 'state.json'), JSON.stringify({
   rooms: { roomA: { name: '美股持仓', members: ['b_chief', 'b_hold'] } },
 }), 'utf8')
 
+// DSH 会话清单的假数据：覆盖标题、空白、subagent、Bot/群去重和 50 条上限。
+const sessionItems = [
+  { sessionId: 's-user', updatedAt: 5000, blank: false, cwd: '/work/project-a', projections: { values: { title: '设计评审' } } },
+  { sessionId: 's-recent', updatedAt: 6000, blank: false, cwd: '/work/project-b', projections: { values: { title: '最新会话' } } },
+  { sessionId: 's-titleless', updatedAt: 4000, blank: false, cwd: '/work/project-c' },
+  { sessionId: 's-sub', updatedAt: 9000, blank: false, origin: 'subagent', projections: { values: { title: '子代理' } } },
+  { sessionId: 's-blank', updatedAt: 8000, blank: true, projections: { values: { title: '空白' } } },
+  { sessionId: 's-chief', updatedAt: 7000, blank: false, projections: { values: { title: 'Chief 的会话' } } },
+  { sessionId: 'roomA', updatedAt: 7001, blank: false, projections: { values: { title: '群的会话' } } },
+  ...Array.from({ length: 55 }, (_, i) => ({
+    sessionId: 's-extra-' + i, updatedAt: 1000 + i, blank: false,
+    projections: { values: { title: '额外会话 ' + i } },
+  })),
+]
+
 const noop = () => {}
 const routes = []
 const ctx = {
@@ -41,7 +56,7 @@ const ctx = {
       cb({ connection: { fetch: { register: (def) => { routes.push(def); return () => {} } } }, effect: (fn) => { try { fn() } catch {} } })
       return
     }
-    cb({ sessionController: { resolveAgent: async () => ({ agent: {} }) }, effect: noop })
+    cb({ sessionController: { resolveAgent: async () => ({ agent: {} }), list: async () => ({ items: sessionItems }) }, effect: noop })
   },
 }
 
@@ -158,6 +173,35 @@ const ok = (name, cond, extra = '') => {
   const env = readEnv()
   ok('清名单：ok=true', r.body.ok === true)
   ok('清名单：mentions 键消失', !('mentions' in (env.wakeTo ?? {})), JSON.stringify(env.wakeTo))
+}
+
+// ⑩ DSH 会话：只列普通可见会话，能落盘，不存在的会拒绝
+{
+  const list = await call({ op: 'list' })
+  const dest = list.body.destinations ?? {}
+  const ids = (dest.sessions ?? []).map((s) => s.sessionId)
+  ok('会话：destinations.sessions 存在', Array.isArray(dest.sessions), JSON.stringify(dest))
+  ok('会话：列标题/最近排序', ids[0] === 's-recent' && ids.includes('s-user') && ids.includes('s-titleless'), JSON.stringify(ids))
+  ok('会话：无标题回退 cwd basename', (dest.sessions ?? []).find((s) => s.sessionId === 's-titleless')?.title === 'project-c')
+  ok('会话：排除 subagent/空白', !ids.includes('s-sub') && !ids.includes('s-blank'), JSON.stringify(ids))
+  ok('会话：排除已由 Bot/群代表的会话', !ids.includes('s-chief') && !ids.includes('roomA'), JSON.stringify(ids))
+  ok('会话：最多 50 条', dest.sessions?.length === 50, String(dest.sessions?.length))
+
+  const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'session', sessionId: 's-user', title: '设计评审' } })
+  const env = readEnv()
+  ok('设会话：ok=true', r.status === 200 && r.body.ok === true, JSON.stringify(r.body).slice(0, 200))
+  ok('设会话：env.wakeTo 写对', JSON.stringify(env.wakeTo) === JSON.stringify({ kind: 'session', sessionId: 's-user', title: '设计评审' }), JSON.stringify(env.wakeTo))
+  ok('设会话：display 能读', /DSH 会话/.test(r.body.display ?? '') && /设计评审/.test(r.body.display ?? ''), r.body.display)
+  ok('设会话：list 回读该行 wakeTo', (r.body.sources ?? []).find((s) => s.name === 'demo')?.wakeTo?.sessionId === 's-user')
+}
+
+// ⑪ 不存在的 DSH 会话：400 + 人话 + 文件不动
+{
+  const before = readFileSync(envPath, 'utf8')
+  const r = await call({ op: 'setWakeTo', name: 'demo', wakeTo: { kind: 'session', sessionId: 's-missing' } })
+  ok('坏会话：400', r.status === 400, String(r.status))
+  ok('坏会话：消息点名', /没有这个 DSH 会话/.test(r.body.error ?? ''), r.body.error)
+  ok('坏会话：文件未改', readFileSync(envPath, 'utf8') === before)
 }
 
 if (process.exitCode === undefined) console.log(`✔ wake-to-route: ${pass} 条断言全过`)

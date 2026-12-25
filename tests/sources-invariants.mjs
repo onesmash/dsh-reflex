@@ -218,8 +218,10 @@ const MUTATIONS = [
     prop: 'P26',
     file: 'index.js',
     runner: 'delegate',
-    from: "source: { kind: 'bot', form: 'relay', role: 'post',",
-    to: "source: { kind: 'bot', form: 'relay', role: 'request',",
+    // 普通 DSH 会话分支加入后，bot 的 source 变成内联三目的一支；
+    // 角色字面量仍在，变异继续破坏 ds-bot 群的 post 契约。
+    from: "{ kind: 'bot', form: 'relay', role: 'post',",
+    to: "{ kind: 'bot', form: 'relay', role: 'request',",
   },
   {
     name: 'P27 调优提示词不再要求加载 reflex-tuning',

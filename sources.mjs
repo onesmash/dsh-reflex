@@ -126,10 +126,11 @@ export function scanSources(dir, options = {}) {
 }
 
 // ---------- 投递目标（wakeTo）：界面可改，所以先做成纯函数 ----------
-// 三种合法形态（与 index.js 的 resolveWakeTarget 对齐，别另发明一套）：
+// 四种合法形态（与 index.js 的 resolveWakeTarget 对齐，别另发明一套）：
 //   null                       → 跟随宿主默认目标（cfg.l1.targetBot）
 //   {kind:"group", name:"群名"} → 投进该群
 //   {kind:"bot",  name:"Bot名"} / 直接写 "Bot名" → 投进某 Bot 私聊
+//   {kind:"session", sessionId:"session-…", title?} → 投进一个普通 DSH 会话
 // 为什么在这一层：界面要把用户选的东西写进 targets/<name>.env.json，
 // 而那是共享状态。边界处解析一次、归一化成一个形状，写盘就只剩字符串拼接。
 // ---------- 叫醒名单（mentions）----------
@@ -137,6 +138,8 @@ export function scanSources(dir, options = {}) {
 // 名字会改、id 不会。渲染时再把 id 换成当时的名字。
 const MENTIONS_MAX = 8
 const MENTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
+const SESSION_TITLE_MAX = 160
 
 function normalizeMentions(input, kind) {
   if (input === undefined || input === null) return undefined
@@ -164,13 +167,27 @@ export function normalizeWakeTo(input) {
   if (input && typeof input === 'object') {
     const kind = input.kind
     const name = typeof input.name === 'string' ? input.name.trim() : ''
+    if (kind === 'session') {
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : ''
+      if (!SESSION_ID.test(sessionId)) {
+        throw new Error(`投递目标不合法：DSH 会话的 sessionId 不合法（收到 ${JSON.stringify(input)}）`)
+      }
+      if (input.mentions !== undefined && input.mentions !== null) {
+        // 普通会话不是群，没有「叫醒名单」；复用同一条人话报错，别让它悄悄落盘。
+        normalizeMentions(input.mentions, 'session')
+      }
+      const title = typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : ''
+      return title
+        ? { kind: 'session', sessionId, title: title.slice(0, SESSION_TITLE_MAX) }
+        : { kind: 'session', sessionId }
+    }
     if ((kind === 'group' || kind === 'bot') && name) {
       const mentions = normalizeMentions(input.mentions, kind)
       return mentions ? { kind, name, mentions } : { kind, name }
     }
-    throw new Error(`投递目标不合法：kind 必须是 group 或 bot，且 name 不能为空（收到 ${JSON.stringify(input)}）`)
+    throw new Error(`投递目标不合法：kind 必须是 group、bot 或 session，且 name/sessionId 不能为空（收到 ${JSON.stringify(input)}）`)
   }
-  throw new Error(`投递目标不合法：只能是 null、"Bot名" 或 {kind,name}（收到 ${JSON.stringify(input)}）`)
+  throw new Error(`投递目标不合法：只能是 null、"Bot名" 或 {kind,name/sessionId}（收到 ${JSON.stringify(input)}）`)
 }
 
 /**
@@ -188,11 +205,12 @@ export function applyWakeToToEnvText(text, wakeToInput) {
   return JSON.stringify(obj, null, 2) + '\n'
 }
 
-/** 界面上显示当前投递目标。三种状态必须能一眼分开：默认 / 群 / Bot。 */
+/** 界面上显示当前投递目标。四种状态必须能一眼分开：默认 / 群 / Bot / DSH 会话。 */
 export function wakeToDisplay(wakeToInput) {
   const wakeTo = normalizeWakeTo(wakeToInput)
   if (!wakeTo) return '默认（跟随宿主）'
-  if (wakeTo.kind !== 'group') return `Bot：${wakeTo.name}`
+  if (wakeTo.kind === 'session') return `DSH 会话：${wakeTo.title || wakeTo.sessionId}`
+  if (wakeTo.kind === 'bot') return `Bot：${wakeTo.name}`
   const n = wakeTo.mentions?.length ?? 0
   return n ? `群：${wakeTo.name} @${n} 人` : `群：${wakeTo.name}`
 }

@@ -108,6 +108,7 @@ const DEFAULTS = {
 let spawnImpl = spawn
 export function __setSpawnForTest(fn) { spawnImpl = fn }
 import { shouldWake, recordPushed } from './dedup.mjs'
+import { diskHardRule, diskSemifGate } from './disk-gate.mjs'
 
 // ---------- 配置 schema ----------
 // 作用有两个:
@@ -394,6 +395,57 @@ function install(rt, ctx, cfg) {
     } catch (e) { log(`botTargets error: ${e.message}`); return [] }
   }
 
+  // ---------- 普通 DSH 会话清单（可选投递目标） ----------
+  // sessionId 是 DSH 会话的稳定身份；标题只用于显示，可能为空或变化。
+  // 排除：空白会话、subagent、以及已由上面的 Bot/群选项代表的会话。
+  // 只保留最近 50 条，避免一个长列表把投递下拉变成不可用的巨菜单。
+  const DSH_SESSION_LIMIT = 50
+  let dshSessionCache = []
+  let dshSessionRefresh = null
+  function plainDshSessionIdSet() {
+    const out = new Set()
+    try {
+      const state = JSON.parse(readFileSync(cfg.statePath, 'utf8'))
+      for (const [id, bot] of Object.entries(state.bots ?? {})) out.add(String(bot?.sessionId ?? id))
+      for (const id of Object.keys(state.rooms ?? {})) out.add(String(id))
+    } catch (e) { /* state.json 不是必须的；没有 Bot/群时照常列普通会话 */ }
+    return out
+  }
+  function refreshDshSessions() {
+    if (dshSessionRefresh) return dshSessionRefresh
+    const sc = sessionCtrlSvc()
+    if (!sc?.list) { dshSessionCache = []; return Promise.resolve() }
+    dshSessionRefresh = (async () => {
+      try {
+        const res = await sc.list({}, AbortSignal.timeout(2500))
+        const excluded = plainDshSessionIdSet()
+        const seen = new Set()
+        dshSessionCache = (Array.isArray(res?.items) ? res.items : [])
+          .filter((s) => s && typeof s.sessionId === 'string' && s.sessionId && !s.blank && s.origin !== 'subagent')
+          .filter((s) => !excluded.has(s.sessionId) && !seen.has(s.sessionId) && seen.add(s.sessionId))
+          .map((s) => {
+            const rawTitle = s.projections?.values?.title ?? s.title
+            const title = typeof rawTitle === 'string' ? rawTitle.replace(/\s+/g, ' ').trim() : ''
+            const cwdBase = typeof s.cwd === 'string' && s.cwd ? basename(s.cwd) : ''
+            return {
+              sessionId: s.sessionId,
+              title: (title || cwdBase || s.sessionId).slice(0, 160),
+              cwd: typeof s.cwd === 'string' ? s.cwd : '',
+              updatedAt: Number.isFinite(s.updatedAt) ? s.updatedAt : 0,
+              running: !!s.running,
+            }
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title))
+          .slice(0, DSH_SESSION_LIMIT)
+      } catch (e) {
+        log(`dsh session list failed: ${e.message}`)
+      } finally {
+        dshSessionRefresh = null
+      }
+    })()
+    return dshSessionRefresh
+  }
+
   // 请求里带的投递对象：没带/空串 = 用配置默认（保持旧行为）；带了就必须真的存在。
   // 为什么不在失败时退回默认：用户手选了 A，悄悄投给 Chief 等于改了他的决定，而界面还会显示成功。
   function resolveRequestTarget(raw) {
@@ -412,6 +464,9 @@ function install(rt, ctx, cfg) {
   function resolveWakeTarget(wakeTo) {
     const to = wakeTo ?? cfg.l1.targetBot
     if (typeof to === 'string') return { sessionId: botSessionId(to), label: `bot:${to}` }
+    if (to && to.kind === 'session') {
+      return { sessionId: to.sessionId, label: `session:${to.title || to.sessionId}` }
+    }
     if (to && to.kind === 'group') {
       try {
         const state = JSON.parse(readFileSync(cfg.statePath, 'utf8'))
@@ -486,6 +541,7 @@ function install(rt, ctx, cfg) {
       // text 由 target.render 产出完整结构化通知; 这里不再加前缀 (原 'detected' 前缀已移入 render)
       const text = summary
       const wakeMentions = resolveWakeMentions(wakeTo)
+      const isDshSession = wakeTo?.kind === 'session'
       const message = createUserMessageLike({
         content: [{ type: 'text', text }],
         // senderSessionId 是 ds-bot 渲染的硬前提, 不是可选元数据:
@@ -516,7 +572,11 @@ function install(rt, ctx, cfg) {
         //   （源码注释原话：ordinary Bot replies never parse body @Name into new wakes）。
         // 2026-12-01 实测：research-options 的头部写着 @前沿研究 @策略研究、两个 id 都在群内，
         // 群账本却是 anchor(662) → round(from 662, to 662, passed [], 80ms) —— 开了就收，0 人发言。
-        source: { kind: 'bot', form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: '分层智能体', senderSessionId: 'reflex-l1', roomId: sessionId, hop: 0, ...(wakeMentions !== undefined ? { mentions: wakeMentions } : {}) },
+        // 普通 DSH 会话不属于 ds-bot 的 relay 协议：用 DSH 标准 user message source，
+        // 不携带 roomId/mentions/role:post 等 ds-bot 专用字段。
+        source: isDshSession
+          ? { kind: 'user' }
+          : { kind: 'bot', form: 'relay', role: 'post', exchangeId: randomUUID(), senderName: '分层智能体', senderSessionId: 'reflex-l1', roomId: sessionId, hop: 0, ...(wakeMentions !== undefined ? { mentions: wakeMentions } : {}) },
       })
       // 投递方式: followup 是排队(当前回合跑完才读), steer 是插话(打断当前回合立刻读)。
       // 缺省 followup —— 不打断正在进行的活。实时流(target 声明 wakeMode:"steer")才插话:
@@ -1348,12 +1408,16 @@ function install(rt, ctx, cfg) {
           policy: { lowAvailableGB: cfg.l1.hardRule.lowAvailableGB, highUsedPct: cfg.l1.hardRule.highUsedPct },
         }
       },
-      // ② 硬规则预筛: 明确超阈值直接触发 (还可给 SemIf 提供明确的上下文)
-      interim: (ctx) => ctx && ctx.current &&
-        (ctx.current.availableGB < cfg.l1.hardRule.lowAvailableGB || ctx.current.usedPct > cfg.l1.hardRule.highUsedPct),
+      // ② 硬规则预筛: 绝对可用量跌破低位线直接触发。只看可用量不看使用率:
+      //    931GB 的盘上 90% = 还剩 93GB, 百分比触发在这种盘上等于常年误报
+      //    (2026-12-13 实测: 58GB 可用却每半小时唤醒一次, 见 disk-gate.mjs)。
+      interim: (ctx) => diskHardRule(ctx?.current, cfg.l1.hardRule),
+      // 语义判定咨询门: 数值在安全区 (可用 ≥ 2×低位线、无骤降、无 swap 激增)
+      // 时根本不调模型 —— 安全区里模型唯一能读到的信号就是「90% 好像很高」。
+      semifGate: (ctx) => diskSemifGate(ctx),
       // ③ SemIf 专属配置
       semif: {
-        question: '仅当磁盘可用空间紧张、使用率过高、或出现明确异常时选 yes 需要唤醒 L2 处理。若一切正常或轻微波动选 no; 数据不足选 insufficient。',
+        question: '仅当 ctx.current.availableGB 已低于 policy.lowAvailableGB 的两倍、或窗口内可用空间骤降 ≥5GB、或 swap 激增且可用量同步下降时选 yes 需要唤醒 L2 处理。可用量仍高于上述范围时选 no; 数据不足选 insufficient。使用率百分比本身不是判据, 不要因百分比高而选 yes。',
         options: [
           { id: 'yes', description: '需要唤醒 L2。存在明确需决策的异常。' },
           { id: 'no', description: '无需唤醒 L2。空间充足或轻微波动。' },
@@ -1378,7 +1442,7 @@ function install(rt, ctx, cfg) {
           ...(t && ctx.swap && t.deltaGB < -1 && ctx.swap.deltaGB > 1
             ? [`判读: 窗口内可用空间减少 ${Math.abs(t.deltaGB)}GB, 其中 ${ctx.swap.deltaGB}GB 来自 swap 增长`]
             : []),
-          `阈值: 可用<${ctx.policy.lowAvailableGB}GB 或 使用率>${ctx.policy.highUsedPct}%`,
+          `阈值: 可用<${ctx.policy.lowAvailableGB}GB (使用率仅作参考, 不进触发条件)`,
           ...(extra ? [extra] : []),
           `请评估并决策是否需要处理(如可清理缓存则执行)。需要更多数据时, L0 数据源入口: ${cfg.l0.storeDir}/manifest.json`,
         ].join('\n')
@@ -1474,7 +1538,11 @@ function install(rt, ctx, cfg) {
     if (targetKey === 'disk') {
       const c = ctx?.current
       if (!c) return null
-      return { availBucket: Math.round((c.availableGB ?? 0) / 5), usedBucket: Math.round((c.usedPct ?? 0) / 5) }
+      // 2026-12-10：可用空间按 5GB 分桶时，本机空闲在 57.5–67.5 之间来回晃，
+      // 每穿过一次 62.5 就重报一次（一天四次，Δ+0GB，两个硬阈值一次都没越）。
+      // 「状态型 target 重复提醒是对的」这个设计意图保留，但 5GB 是噪声不是状态变化：
+      // 改成 20GB 分桶（±10GB 死区）；usedPct 仍按 5% 分桶。
+      return { availBucket: Math.round((c.availableGB ?? 0) / 20), usedBucket: Math.round((c.usedPct ?? 0) / 5) }
     }
     // 脚本 target: 优先用脚本自己给的 fingerprint; 没给就用 items 的 id 集合兜底 ——
     // 指纹缺失会让 contentChanged 恒真, 变成每轮都唤醒, 所以兜底不能省
@@ -1661,7 +1729,13 @@ function install(rt, ctx, cfg) {
       }
     } catch (e) { log(`wakeDestinations rooms error: ${e.message}`) }
     groups.sort((a, b) => a.localeCompare(b))
-    return { groups, bots: botTargets().map((b) => b.name), default: cfg.l1.targetBot, groupMembers: groupMemberMap() }
+    return {
+      groups,
+      bots: botTargets().map((b) => b.name),
+      sessions: dshSessionCache.map((s) => ({ ...s })),
+      default: cfg.l1.targetBot,
+      groupMembers: groupMemberMap(),
+    }
   }
 
   /**
@@ -1683,6 +1757,9 @@ function install(rt, ctx, cfg) {
     }
     if (wakeTo?.kind === 'bot' && !dest.bots.includes(wakeTo.name)) {
       throw new Error(`没有这个 Bot：${wakeTo.name}（现在有：${dest.bots.join('、') || '无'}）`)
+    }
+    if (wakeTo?.kind === 'session' && !dest.sessions.some((s) => s.sessionId === wakeTo.sessionId)) {
+      throw new Error(`没有这个 DSH 会话：${wakeTo.sessionId}（请刷新后重选；会话可能已删除）`)
     }
     // 叫醒名单必须逐 id 命中该群【当前】成员：写一个不在群里的 id，等于配了个永远不生效的点名。
     const members = wakeTo?.kind === 'group' ? (dest.groupMembers?.[wakeTo.name] ?? []) : []
@@ -1859,6 +1936,9 @@ function install(rt, ctx, cfg) {
   }
 
   async function reflexRoute(op, body) {
+    // 会话清单来自 sessionController.list（异步）；在 list/setWakeTo 进入同步
+    // respondToOp 之前刷新，wakeDestinations 才能同步返回最新列表。
+    if (op === 'list' || op === 'setWakeTo') await refreshDshSessions()
     // probe 恒返回 Promise（起子进程不能阻塞宿主的事件循环），await 一次两种形态都收。
     return await respondToOp(op, body, {
       list: () => ({ sources: sourceRows(), builtin: builtinRows(), scannedAt: Date.now(), targetBot: cfg.l1.targetBot, targets: botTargets(), destinations: wakeDestinations() }),
@@ -2057,6 +2137,12 @@ function install(rt, ctx, cfg) {
         }
         // SemIf 边界 (target 专属 question) —— 走到这里说明该 target 没有在 collect 里前置判定
         if (limited) { log(`L1[${targetKey}]: 冷却中, 跳过 SemIf 边界判定`); continue }
+        // 咨询门 (target 可选声明): 数值已能定案时不调模型。磁盘安全区里
+        // 模型没有可裁量的信息, 调了只会把百分比读成「过高」反复误报。
+        if (typeof target.semifGate === 'function' && !target.semifGate(ctx)) {
+          log(`L1[${targetKey}]: 未达语义判定门(数值安全区), 跳过 SemIf`)
+          continue
+        }
         const state = {
           since: facts[0]?.ts ?? Date.now(),
           count: facts.length,

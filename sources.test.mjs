@@ -226,7 +226,7 @@ test('P29 tune 只负责接线：交给注入的投递函数，没接线就明�
 // 性质编号 P-W1..P-W3 对应 registrations 里的同名条目。
 // ===========================================================================
 
-test('P-W1 归一化：只接受三种形态，其它一律拒绝并说人话', () => {
+test('P-W1 归一化：只接受四种形态，其它一律拒绝并说人话', () => {
   // 空 = 跟随宿主默认目标
   assert.equal(normalizeWakeTo(null), null)
   assert.equal(normalizeWakeTo(undefined), null)
@@ -238,6 +238,14 @@ test('P-W1 归一化：只接受三种形态，其它一律拒绝并说人话', 
   assert.deepEqual(normalizeWakeTo({ kind: 'bot', name: 'Chief' }), { kind: 'bot', name: 'Chief' })
   // 名字两端空白要去掉，否则群名匹配会差一个空格
   assert.deepEqual(normalizeWakeTo({ kind: 'group', name: '  美股持仓  ' }), { kind: 'group', name: '美股持仓' })
+  // 普通 DSH 会话：sessionId 才是身份；title 只用于显示，空白要折叠
+  assert.deepEqual(normalizeWakeTo({ kind: 'session', sessionId: 'session-a' }), { kind: 'session', sessionId: 'session-a' })
+  assert.deepEqual(
+    normalizeWakeTo({ kind: 'session', sessionId: 'session-a', title: '  设计\n评审  ' }),
+    { kind: 'session', sessionId: 'session-a', title: '设计 评审' })
+  for (const bad of [{ kind: 'session' }, { kind: 'session', sessionId: '   ' }, { kind: 'session', sessionId: 'has space' }]) {
+    assert.throws(() => normalizeWakeTo(bad), /投递目标|sessionId|不合法/)
+  }
   // 非法：必须抛，且消息里带上原因
   for (const bad of [{ kind: 'room', name: 'x' }, { kind: 'group' }, { kind: 'group', name: '   ' }, 42]) {
     assert.throws(() => normalizeWakeTo(bad), /投递目标|kind|name/)
@@ -267,6 +275,8 @@ test('P-W3 显示：三种状态在界面上必须能分开读', () => {
   assert.match(wakeToDisplay({ kind: 'group', name: '美股持仓' }), /美股持仓/)
   assert.match(wakeToDisplay({ kind: 'group', name: '美股持仓' }), /群/)
   assert.match(wakeToDisplay({ kind: 'bot', name: 'Chief' }), /Chief/)
+  assert.match(wakeToDisplay({ kind: 'session', sessionId: 's-1', title: '设计评审' }), /DSH 会话：设计评审/)
+  assert.match(wakeToDisplay({ kind: 'session', sessionId: 's-1' }), /DSH 会话：s-1/)
 })
 
 
@@ -298,6 +308,7 @@ test('P-W6 叫醒名单的四种坏输入必须报错（不是静默丢弃）', 
 
 test('P-W7 私聊目标不许带叫醒名单：私聊没有「叫醒谁」这回事', () => {
   assert.throws(() => normalizeWakeTo({ kind: 'bot', name: 'Chief', mentions: ['session-a'] }), /群/)
+  assert.throws(() => normalizeWakeTo({ kind: 'session', sessionId: 'session-a', mentions: ['session-b'] }), /群/)
 })
 
 test('P-W8 显示：群带人数；清空时 mentions 跟着 wakeTo 一起消失', () => {

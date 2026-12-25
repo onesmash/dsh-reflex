@@ -156,6 +156,16 @@ Every option can be overridden under `dsh-reflex.config` in the profile patch. T
 
 The **decision backend** is switchable (the `backend` field): local SemIf (default, no network) or hosted Jev. The adapter layer lives in `tools/semif-adapt.py`.
 
+### Delivery targets
+
+Each script target can override `l1.targetBot` with `wakeTo` in `targets/<name>.env.json`:
+
+- `{ "kind": "group", "name": "My group" }` — a ds-bot group
+- `{ "kind": "bot", "name": "Chief" }` (or the legacy string `"Chief"`) — a Bot direct chat
+- `{ "kind": "session", "sessionId": "session-…", "title": "optional label" }` — an ordinary DSH session
+
+The Trigger page lists groups, Bots, and up to 50 recent ordinary DSH sessions (blank sessions, subagents, and sessions already represented by a Bot/group are omitted). Ordinary sessions receive a standard `{kind:"user"}` message; Bots and groups keep the ds-bot relay contract. The title is display-only; `sessionId` is the identity.
+
 ## Data sources: you write them
 
 **This repository contains no `collectors/`, `targets/` or `tools/`.** Those are yours — which sources to watch, what the criteria are, which channel an acknowledgement goes out on. They differ per person and per environment, so they are not part of the framework. They live only in the runtime directory (default `~/.dsh/dsh-reflex/`).

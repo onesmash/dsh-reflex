@@ -59,6 +59,8 @@ window.__ModuleLoader__.load({
 			destTitle: "这个源的告警投到哪里。改完立即生效，不用重启 DSH。",
 			destStale: "宿主是旧版：重启 DSH 之后才能改投递目标。",
 			destNoTarget: "只采集、不判定，没有可设的投递目标",
+			destSession: "DSH 会话：",
+			destSessionGone: "（已失效）",
 			delBtn: "删除",
 			delTitle: "删除数据源",
 			delBody: "文件会被移进回收目录（.trash/），不是直接删掉 —— 改名移回就能恢复。",
@@ -227,6 +229,8 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			destSession: "DSH session: ",
+			destSessionGone: " (missing)",
 			delBtn: "Delete",
 			delTitle: "Delete source",
 			delBody: "The files move into .trash/ instead of being deleted — rename them back to undo.",
@@ -553,6 +557,8 @@ window.__ModuleLoader__.load({
 			destTitle: "Where this source's alerts go. Takes effect immediately; no DSH restart needed.",
 			destStale: "Host is older: restart DSH before changing the delivery target.",
 			destNoTarget: "Collect only, no decision step: no delivery target to set",
+			destSession: "DSH session: ",
+			destSessionGone: " (missing)",
 			delBtn: "Delete",
 			delTitle: "Delete source",
 			delBody: "The files move into .trash/ instead of being deleted — rename them back to undo.",
@@ -990,11 +996,19 @@ srcNew: "new"
 				} finally { setBusy(""); }
 			};
 			// 改投递目标：只发一个 op，落盘与校验都由宿主做。
-			// "" = 跟随宿主默认；"group:<名>" / "bot:<名>" 与宿主 resolveWakeTarget 的形状对齐。
+			// "" = 跟随宿主默认；"group:<名>" / "bot:<名>" / "session:<id>" 与宿主的 wakeTo 形状对齐。
 			const setDest = async (row, value) => {
-				const wakeTo = !value ? null : (value.indexOf("group:") === 0
-					? { kind: "group", name: value.slice(6) }
-					: { kind: "bot", name: value.slice(4) });
+				let wakeTo = null;
+				if (value) {
+					if (value.indexOf("group:") === 0) wakeTo = { kind: "group", name: value.slice(6) };
+					else if (value.indexOf("session:") === 0) {
+						const sid = value.slice(8);
+						const d = view.data && view.data.destinations;
+						const hit = d && Array.isArray(d.sessions) ? d.sessions.find((s) => s.sessionId === sid) : null;
+						wakeTo = { kind: "session", sessionId: sid };
+						if (hit && hit.title) wakeTo.title = hit.title;
+					} else wakeTo = { kind: "bot", name: value.slice(4) };
+				}
 				setBusy(row.name);
 				try {
 					setView({ phase: "ready", data: rememberList(await reflexCall("setWakeTo", { name: row.name, wakeTo })), error: "" });
@@ -1162,10 +1176,15 @@ srcNew: "new"
 						if (!r.hasTarget) return react_jsx_runtime.jsx("span", { className: "rfx-muted", children: tr("destNoTarget") });
 						const d = view.data && view.data.destinations;
 						if (!d) return react_jsx_runtime.jsx("span", { className: "rfx-muted", children: tr("destStale") });
-						const cur = r.wakeTo ? (r.wakeTo.kind === "group" ? "group:" + r.wakeTo.name : "bot:" + r.wakeTo.name) : "";
+						const cur = r.wakeTo ? (r.wakeTo.kind === "group" ? "group:" + r.wakeTo.name : r.wakeTo.kind === "session" ? "session:" + r.wakeTo.sessionId : "bot:" + r.wakeTo.name) : "";
+						const sessOpts = (d.sessions || []).map((s) => ["session:" + s.sessionId, tr("destSession") + s.title + "（" + s.sessionId.slice(0, 8) + "）"]);
+						if (r.wakeTo && r.wakeTo.kind === "session" && !sessOpts.some(([v]) => v === cur)) {
+							sessOpts.push([cur, tr("destSession") + (r.wakeTo.title || r.wakeTo.sessionId) + tr("destSessionGone")]);
+						}
 						const opts = [["", d.default ? tr("destDefault") + "（" + d.default + "）" : tr("destDefault")]]
 							.concat((d.groups || []).map((n) => ["group:" + n, "群：" + n]))
-							.concat((d.bots || []).map((n) => ["bot:" + n, "Bot：" + n]));
+							.concat((d.bots || []).map((n) => ["bot:" + n, "Bot：" + n]))
+							.concat(sessOpts);
 						const picker = react_jsx_runtime.jsx("select", {
 							className: "rfx-btn rfx-dest",
 							value: cur,

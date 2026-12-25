@@ -158,6 +158,16 @@ UNVERIFIED  T1-e 证书计数与现算一致
 
 **决策后端**可切换（`backend` 字段）：本地 SemIf（默认，不联网）或托管 Jev。适配层在 `tools/semif-adapt.py`。
 
+### 投递目标
+
+每个脚本 target 可在 `targets/<name>.env.json` 里用 `wakeTo` 覆盖 `l1.targetBot`：
+
+- `{ "kind": "group", "name": "美股持仓" }`：投进 ds-bot 群
+- `{ "kind": "bot", "name": "Chief" }`（或旧写法 `"Chief"`）：投进某 Bot 私聊
+- `{ "kind": "session", "sessionId": "session-…", "title": "可选显示标题" }`：投进普通 DSH 会话
+
+「触发」页的投递下拉会列出群、Bot 和最近 50 个普通 DSH 会话（排除空白会话、子代理，以及已经由 Bot/群选项代表的会话）。普通会话收到标准 `{kind:"user"}` 消息；Bot 和群继续沿用 ds-bot 的 relay 消息契约。会话标题只用于显示，稳定身份是 `sessionId`。
+
 ## 数据源：由你自己写
 
 **插件仓库里没有 `collectors/` `targets/` `tools/`** —— 这三样是你的东西（接哪些源、什么判定口径、回执走哪个渠道），因人和环境而异，不属于框架。它们只活在运行目录（默认 `~/.dsh/dsh-reflex/`）里。
