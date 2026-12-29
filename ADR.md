@@ -79,3 +79,32 @@
 **决策**：健康脚本同时检查 `collectors/<src>.paused` 与旧路径；env 配置 `REFLEX_HEALTH_STALE_MIN="live-asr=60,screen-ocr=240"`。保留按 `.paused` 跳过与“失败优先于静默”的去重逻辑。
 
 **影响**：流式源恢复后若采集静默会被 10 分钟一轮的自检发现；暂停期间不误报。阈值可按实际使用调整。
+
+## ADR-002 修订：游标推进前持久化待判定 facts
+
+**背景**：原实现先 `advanceCursor(next)`，再按 target 执行；进程在两者之间被杀仍会丢整批。failed-facts 只覆盖可捕获的 target 异常。
+
+**决策**：在 `advanceCursor` 之前调用 `enqueueFactsForTargets(facts)`：把每个活跃 target 关心的这一批 facts 持久化进 `failed-facts.json`（按 fact.id 去重，单 target 上限 1000 = 单轮 facts 上限），再推进游标。target 成功（含 `wake:false`）即清空对应条目；进程崩溃则重启后从持久化缓冲重试。限流且不支持 mergeCtx 的 target 保持旧语义：不入缓冲、直接跳过。
+
+**影响**：关闭了“游标已推进但 target 未执行”的崩溃窗口；代价是每轮有一次小文件写入。失败缓冲的 30 分钟/50 次上限仍生效，超过后按既有规则丢弃并记日志。`failed-facts.json` 角色从“失败重试”扩展为“待判定持久化缓冲”。
+
+## ADR-008：shadow 评分完全异步化
+
+**背景**：shadow 模式只观察评分、不应用阈值，但旧实现同步等待 scorer，慢评分会阻塞业务唤醒（live-asr 尤其）。
+
+**决策**：两个 target 在 `shadow` 模式下不再等待 scorer：构造评分 payload，通过独立 Python 子进程（`start_new_session=True`，stdout/stderr 到 DEVNULL）在后台调用 scorer 并追加 `shadow/*-gate.jsonl`；target 立即输出业务唤醒（p_yes=None，note="shadow async"）。`on` 模式仍同步评分并保留 fail-open/连续性告警；`off` 不同步评分。
+后台子进程使用 `TemporaryDirectory`，带与同步路径一致的协议校验；超时/异常写 `p_yes=null` 与原因。子进程被独立 session 隔离，不受插件超时杀 target 进程组影响。
+
+**影响**：shadow 永不阻塞业务链路，但 ledger 写入会比唤醒晚几秒；`trailing_failures` 在 shadow 下基于已落盘记录判断，可能短暂滞后。评分仍受 scorer 自身 timeout 约束，后台进程不无限堆积（每次 target 触发一个、通常瞬间结束）。
+
+## ADR-009：日志/facts/ledger 轮转（rotate-artifacts.py）
+
+**背景**：`dsh-reflex.log` 曾 8MB+、`live.log`/`record.log` 40MB+，`facts/` 与 gate ledger 持续增长；旧实现只在插件 install 时按 8MB 轮转一次 `dsh-reflex.log`。
+
+**决策**：新增 `defaults/tools/rotate-artifacts.py`，由 `reflex-health` 每 10 分钟调用一次：
+- 大活跃文件（reflex 日志、gate ledger、screen/audio 日志）超过阈值后 **rename 为 `<file>.<timestamp>`** 并创建新的空活跃文件；不 copytruncate，避免写入者 fd 丢失片段。
+- 归档的压缩/删除要求 mtime 足够旧（默认 24h/30d），避免仍被长驻进程（sox 等）写入的归档被误删。
+- `facts/*/*.jsonl` 默认 14 天后 gzip、365 天后删除；`cursor.json` 指向的活跃文件永不压缩/删除。
+- 规则可由 `$REFLEX_HOME/rotate-config.json` 覆盖。
+
+**影响**：磁盘占用有界；rename 后长驻 fd 可能继续写旧归档一段时间，但不会丢数据；facts 旧文件归档后不再被 `readNewFacts` 读，但 cursor 受保护且只保留必要历史。

@@ -1604,7 +1604,9 @@ function install(rt, ctx, cfg) {
   // 目标判定失败的 facts 重试缓冲（ADR-002）：判定期异常/超时不再永久吞掉这一批。
   // 只按 target 存它关心的 facts；成功（含明确不唤醒）即清掉。有上限/过期，避免坏 target 无限重试。
   const failedFactsPath = join(dirname(cfg.l0.storeDir), 'failed-facts.json')
-  const FAILED_FACTS_MAX = 300
+  // 与 MAX_FACTS_PER_ROUND 对齐：否则一个 1000 条的批次在入缓冲时就被截断，
+  // 崩溃重放会丢前半。超过 1000 说明 target 长期失败，只保留最新 1000 条。
+  const FAILED_FACTS_MAX = 1000
   const FAILED_ATTEMPTS_MAX = 50
   const FAILED_MAX_AGE_MS = 30 * 60 * 1000
   let failedFacts = {}
@@ -2097,6 +2099,49 @@ function install(rt, ctx, cfg) {
 
   // 防重入: 脚本 target 可能要跑十几秒(要启浏览器、要调 SemIf), 一旦超过 l1.intervalMs,
   // setInterval 会让两轮决策并发 —— 它们会读到同一批事实各判一次, 造成重复唤醒。
+  // 判定期持久化：在推进 facts 游标之前，把每个会处理这一批的 target 需要的 facts
+  // 写入失败重试缓冲。进程在 advanceCursor 之后、target 执行前被杀，重启后仍会从
+  // failed-facts.json 重试（ADR-002 的严格化）。target 成功（含不唤醒）后即清空。
+  function enqueueFactsForTargets(facts) {
+    if (!facts.length) return
+    reloadFailedFacts()
+    const now = Date.now()
+    let changed = false
+    const next = { ...failedFacts }
+    for (const targetKey of activeTargets) {
+      const target = ALL_TARGETS[targetKey]
+      if (!target) continue
+      const own = Array.isArray(target.sources) && target.sources.length
+        ? facts.filter(f => target.sources.includes(f.source))
+        : facts
+      if (!own.length) continue
+      const rateLimit = target.minIntervalMs ?? 0
+      const quiet = isQuietNow(cfg.l1.quietHours) && !target.interruptAlways
+      const limited = quiet || (!!rateLimit && (now - (lastWake[targetKey]?.at ?? 0)) < rateLimit)
+      // 保持旧语义：不支持累积的 target 在限流/安静期直接跳过，不把事实留到以后。
+      if (limited && typeof target.mergeCtx !== 'function') continue
+      const prev = failedFacts[targetKey] && Array.isArray(failedFacts[targetKey].facts)
+        ? failedFacts[targetKey] : { attempts: 0, at: now, facts: [] }
+      const seen = new Set(prev.facts.map(f => f?.id).filter(Boolean))
+      const merged = [...prev.facts]
+      for (const f of own) {
+        if (!f) continue
+        if (f.id && seen.has(f.id)) continue
+        if (f.id) seen.add(f.id)
+        merged.push(f)
+      }
+      next[targetKey] = {
+        ...prev,
+        at: now,
+        facts: merged.length > FAILED_FACTS_MAX ? merged.slice(-FAILED_FACTS_MAX) : merged,
+      }
+      changed = true
+    }
+    if (!changed) return
+    failedFacts = next
+    try { writeFileSync(failedFactsPath, JSON.stringify(failedFacts)) } catch (e) { log(`failed-facts write fail: ${e.message}`) }
+  }
+
   let deciding = false
   async function decideOnce(opts = {}) {
     if (deciding) { log('L1: 上一轮决策尚未结束, 跳过本轮'); return }
@@ -2126,6 +2171,8 @@ function install(rt, ctx, cfg) {
     } catch (e) { log(`TEST-WAKE error: ${e.message}`) }
     const { facts, next } = readNewFacts()
     // 没有新事实时不能直接 return: 冷却期内攒下的 pending 需要在这里【到点补发】
+    // 先持久化待判定 facts（按 target 入缓冲）再推进游标：崩溃后重启仍可重试。
+    if (facts.length) enqueueFactsForTargets(facts)
     if (facts.length) advanceCursor(next)
     if (!facts.length && !Object.keys(pendingWakes).length && !Object.keys(failedFacts).length) return
     for (const targetKey of activeTargets) {
