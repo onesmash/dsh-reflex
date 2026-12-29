@@ -681,7 +681,10 @@ srcNew: "new"
 .rfx-title{margin:0;font-size:18px;font-weight:600;line-height:1.3;text-wrap:balance}
 .rfx-desc{margin:5px 0 0;font-size:12.5px;line-height:1.55;color:var(--rfx-ink2);text-wrap:pretty}
 .rfx-headActions{display:flex;align-items:center;gap:8px;flex:none}
-.rfx-body{flex:1;min-height:0;overflow:auto;padding:0 0 8px}
+.rfx-body{flex:1;min-height:0;overflow:auto;padding:0 0 8px;scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--rfx-ink3) 45%,transparent) transparent}
+.rfx-body::-webkit-scrollbar{width:10px;height:10px}
+.rfx-body::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--rfx-ink3) 45%,transparent);border-radius:999px}
+.rfx-body::-webkit-scrollbar-track{background:transparent}
 .rfx-ask{margin:16px 0 4px;padding:14px;border:1px solid var(--rfx-line);border-radius:var(--dsw-radius-md,10px);background:var(--rfx-panel)}
 .rfx-cfg{margin:16px 0 8px;padding:0;border:1px solid var(--rfx-line);border-radius:var(--dsw-radius-md,10px);background:var(--rfx-card);overflow:hidden}.rfx-cfgHead{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 14px}.rfx-cfgHeadText{min-width:0;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.rfx-cfgTitle{margin:0;font-size:13px;font-weight:600;line-height:1.4}.rfx-cfgNow{margin:0;font-size:12px;line-height:1.4;color:var(--rfx-ink3);font-variant-numeric:tabular-nums}.rfx-cfgToggle{flex:none}.rfx-cfgBody{padding:0 14px 14px;border-top:1px solid var(--rfx-line)}.rfx-cfgNote{margin:12px 0 0;font-size:12.5px;line-height:1.55;color:var(--rfx-ink3)}.rfx-askTitle{margin:0 0 9px;font-size:13px;font-weight:600}
 .rfx-askRow{display:flex;align-items:center;gap:8px}.rfx-targetWrap{display:inline-flex;align-items:center;gap:6px;flex:none}.rfx-targetLabel{font-size:12.5px;color:var(--rfx-ink3);white-space:nowrap}.rfx-target{width:auto;min-width:132px;max-width:220px;padding-right:26px;cursor:pointer}
@@ -726,6 +729,7 @@ srcNew: "new"
 .rfx-aboutKey{color:var(--rfx-ink3);margin-right:6px}
 .rfx-aboutDetail{margin:6px 0 0;font-size:11.5px;line-height:1.55;color:var(--rfx-ink2);white-space:pre-wrap;font-family:inherit}
 .rfx-destCell{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rfx-sources .rfx-dest{max-width:min(340px,32vw);width:auto;min-width:0}
 .rfx-mentions{position:relative;display:inline-block}
 .rfx-mentions>summary{list-style:none;cursor:pointer;min-height:28px;padding:0 9px;font-size:12px}
 .rfx-mentions>summary::-webkit-details-marker{display:none}
