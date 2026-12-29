@@ -72,12 +72,16 @@ ok('历史 pushed 保留 A 和 B', !!state?.pushed?.A && !!state?.pushed?.B, JSO
 emit('A', 'C')
 await api.decideOnce()
 ok('[A,C] 含新 ID C -> 唤醒', delivered.length === 3, `delivered=${delivered.length}`)
+const mixedText = JSON.stringify(delivered[2]?.content ?? '')
+ok('[A,C] 已推 A 不再混在本次消息里', mixedText.includes('dedup-t:i:C') && !mixedText.includes('dedup-t:i:A'), mixedText.slice(0, 240))
 const state2 = readJson(join(home, 'last-wake.json'))['dedup-t']
 ok('历史 pushed 保留 A/B/C', !!state2?.pushed?.A && !!state2?.pushed?.B && !!state2?.pushed?.C, JSON.stringify(state2?.pushed))
 
 emit('A', 'C', 'D')
 await api.decideOnce()
 ok('[A,C,D] 含新 ID D -> 唤醒', delivered.length === 4, `delivered=${delivered.length}`)
+const mixedText2 = JSON.stringify(delivered[3]?.content ?? '')
+ok('[A,C,D] 只送新 D', mixedText2.includes('dedup-t:i:D') && !mixedText2.includes('dedup-t:i:A') && !mixedText2.includes('dedup-t:i:C'), mixedText2.slice(0, 240))
 emit('A', 'C', 'D')
 await api.decideOnce()
 ok('再次 [A,C,D] 全推过 -> 不唤醒', delivered.length === 4, `delivered=${delivered.length}`)

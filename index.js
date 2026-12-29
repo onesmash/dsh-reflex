@@ -1661,7 +1661,7 @@ function install(rt, ctx, cfg) {
     // 指纹缺失会让 contentChanged 恒真, 变成每轮都唤醒, 所以兜底不能省
     if (ctx?.fingerprint && typeof ctx.fingerprint === 'object') return ctx.fingerprint
     const items = ctx?.items ?? ctx?.notable ?? []
-    const ids = items.map(x => String(x?.id ?? x?.post?.id ?? '')).filter(Boolean).sort()
+    const ids = items.map(x => String(x?.dedupe_id ?? x?.id ?? x?.post?.id ?? '')).filter(Boolean).sort()
     return ids.length ? { ids } : null
   }
   function contentChanged(targetKey, fp) {
@@ -2209,6 +2209,31 @@ function install(rt, ctx, cfg) {
           }
         }
         if (!ctx) continue
+
+        // exactDedupe 的混合批次：已经推过的 item 不再随新 item 一起重复送出。
+        // 按 item 的去重键（dedupe_id 优先，screen-ocr 非 URL 题用 id:contentKey）过滤，
+        // 并重算 fingerprint，避免旧 id 继续污染指纹。
+        if (ALL_TARGETS?.[targetKey]?.exactDedupe && Array.isArray(ctx?.items)) {
+          const pushed = lastWake[targetKey]?.pushed ?? {}
+          const kept = ctx.items.filter(it => {
+            const key = String(it?.dedupe_id ?? it?.id ?? '')
+            return !key || !Object.prototype.hasOwnProperty.call(pushed, key)
+          })
+          if (kept.length !== ctx.items.length) {
+            const droppedDup = ctx.items.length - kept.length
+            ctx = { ...ctx, items: kept }
+            if (ctx.fingerprint && typeof ctx.fingerprint === 'object' && Array.isArray(ctx.fingerprint.ids)) {
+              const ids = kept.map(it => String(it?.dedupe_id ?? it?.id ?? '')).filter(Boolean)
+              ctx = { ...ctx, fingerprint: { ...ctx.fingerprint, ids } }
+            }
+            log(`L1[${targetKey}]: 过滤已推送条目 ${droppedDup} 条，保留 ${kept.length} 条`)
+          }
+          const hasNotice = (ctx.notices?.length ?? 0) > 0 || !!ctx.notice
+          if (!kept.length && !hasNotice) {
+            if (pending) savePending(targetKey, null)
+            continue
+          }
+        }
 
         const fp = stateFingerprint(targetKey, ctx)
         // 硬规则先决 (target 专属); 部分 target(如 feed-timeline)把 SemIf 前置进 collect, 用 interimReason 说明
