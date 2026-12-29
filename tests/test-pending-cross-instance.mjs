@@ -42,7 +42,10 @@ function makeCtx() {
     on: noop, effect: noop, get: () => undefined,
     tools: { register: noop }, systemPrompt: { section: noop }, schedule: { register: noop },
     workspaceRegistry: {}, sessionController: {}, sessionTitle: {},
-    inject: (_deps, cb) => { attach = cb; cb({ sessionController: null, effect: noop }) },
+    inject: (deps, cb) => {
+      if (Array.isArray(deps) && deps.includes('sessionController')) attach = cb
+      cb({ sessionController: null, effect: noop })
+    },
   }
   return { ctx, attach: (sc) => attach({ sessionController: sc, effect: noop }) }
 }

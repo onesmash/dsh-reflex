@@ -44,7 +44,9 @@ function parseArgs(argv) {
     baseUrl: process.env.JEV_BASE_URL || process.env.REFLEX_JEV_BASE_URL || '',
     backend: process.env.REFLEX_DECIDE_BACKEND || 'jev',
     apiKey: process.env.JEV_API_KEY || process.env.REFLEX_JEV_API_KEY || '',
-    timeoutMs: 120_000,
+    // 单次请求超时。target 可注入更短的 JEV_TIMEOUT_MS，让慢评分在
+    // 外层 target 超时之前自己有界返回（2026-12-28：live-asr target 20s < scorer 25s）。
+    timeoutMs: Number(process.env.JEV_TIMEOUT_MS || 120_000),
     retries: Number(process.env.JEV_RETRIES ?? 2),
 
     validateWith: process.env.JEV_VALIDATE_PY || '',

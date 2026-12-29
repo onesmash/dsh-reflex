@@ -47,7 +47,11 @@ const ctx = {
   on: noop, effect: noop, get: () => undefined,
   tools: { register: noop }, systemPrompt: { section: noop }, schedule: { register: noop },
   workspaceRegistry: {}, sessionController: {}, sessionTitle: {},
-  inject: (_deps, cb) => { attach = cb; cb({ sessionController: null, effect: noop }) },
+  // apply 现在会两次 inject（sessionController / connection）；只保存前者用于模拟重挂。
+  inject: (deps, cb) => {
+    if (Array.isArray(deps) && deps.includes('sessionController')) attach = cb
+    cb({ sessionController: null, effect: noop })
+  },
 }
 
 const api = apply(ctx, {

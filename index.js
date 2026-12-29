@@ -798,6 +798,9 @@ function install(rt, ctx, cfg) {
   // 所有脚本源实际都按 l0.intervalMs(默认 60s) 跑, 浏览器类源(feed-timeline)会被拉到
   // 每分钟启停一次 Chrome, 既费资源又容易被目标站限流。这里补上。
   const lastCollectAt = {}
+  // 同一源的采集正在跑时，下一拍（尤其是 live-asr 的 250ms 快车道）不能再起一份：
+  // 两份会读同一个 offset、各写一份 facts，并争抢 seen-*.json.tmp。
+  const collecting = new Set()
   // opts.scheduled: 由自适应调度节拍传 true —— 那时才按每个源自己的 intervalMs 门控。
   // 手工/测试直接调用 collectOnce() 不带该参数, 行为与改动前一致(每次都采),
   // 否则「跑一轮」这件事在测试里会随时序随机变空转。
@@ -822,6 +825,8 @@ function install(rt, ctx, cfg) {
       // 「> 全局节拍才生效」绕开同一个问题, 但那一绕也让快速源永远快不起来)。
       const everyMs = (c.intervalMs ?? 0) > 0 ? c.intervalMs : (cfg.l0.intervalMs ?? 60_000)
       if (gated && everyMs && ts - (lastCollectAt[src] ?? 0) < Math.floor(everyMs * 0.95)) continue
+      if (collecting.has(src)) continue
+      collecting.add(src)
       lastCollectAt[src] = ts
       try {
         let rows
@@ -833,6 +838,7 @@ function install(rt, ctx, cfg) {
         for (const r of rows) appendFact({ ts, ...r })
         count += rows.length
       } catch (e) { log(`L0 ${src} failed: ${e.message}`) }
+      finally { collecting.delete(src) }
     }
     if (count) log(`L0: +${count} fact(s)`)
     return count
@@ -1002,20 +1008,43 @@ function install(rt, ctx, cfg) {
   // 跑子进程并把 input 写进 stdin —— 异步 execFile 不支持 input 选项, 所以用 spawn 自己接
   function runWithStdin(cmd, args, input, { timeoutMs, env }) {
     return new Promise((resolve, reject) => {
-      const child = spawnImpl(cmd, args, { env })
-      let out = '', err = '', timedOut = false
-      const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, timeoutMs)
+      // detached: 让 bash 成为进程组组长；超时杀整组，避免后代进程继续持有管道
+      // 把 Promise 拖到远超 timeoutMs（2026-12-28 实测 target 超时后仍等 5s）。
+      const detached = process.platform !== 'win32'
+      const child = spawnImpl(cmd, args, { env, detached })
+      let out = '', err = '', timedOut = false, settled = false
+      let timer = null, hardTimer = null
+      const finish = (fn, value) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        if (hardTimer) clearTimeout(hardTimer)
+        fn(value)
+      }
+      const killGroup = () => {
+        try {
+          if (detached && child.pid) process.kill(-child.pid, 'SIGKILL')
+          else child.kill('SIGKILL')
+        } catch {
+          try { child.kill('SIGKILL') } catch {}
+        }
+      }
+      timer = setTimeout(() => {
+        timedOut = true
+        killGroup()
+        // 万一仍有继承管道的进程，保证判定在有限时间内返回；调用方 fail-open 或重试。
+        hardTimer = setTimeout(() => finish(reject, new Error(`timeout after ${timeoutMs}ms`)), 500)
+      }, timeoutMs)
       child.stdout.on('data', d => { out += d })
       child.stderr.on('data', d => { err += d })
-      child.on('error', e => { clearTimeout(timer); reject(e) })
+      child.on('error', e => finish(reject, e))
       child.on('close', code => {
-        clearTimeout(timer)
-        if (timedOut) return reject(new Error(`timeout after ${timeoutMs}ms`))
+        if (timedOut) return finish(reject, new Error(`timeout after ${timeoutMs}ms`))
         if (code !== 0) {
           const tail = err.trim().split('\n').filter(Boolean).pop() ?? ''
-          return reject(new Error(`exit ${code}${tail ? `: ${tail}` : ''}`))
+          return finish(reject, new Error(`exit ${code}${tail ? `: ${tail}` : ''}`))
         }
-        resolve({ stdout: out, stderr: err })
+        finish(resolve, { stdout: out, stderr: err })
       })
       child.stdin.on('error', () => {})   // 脚本不读 stdin 时忽略 EPIPE
       child.stdin.end(input)
@@ -1055,6 +1084,7 @@ function install(rt, ctx, cfg) {
         fingerprint: (o.fingerprint && typeof o.fingerprint === 'object') ? o.fingerprint : null,
         header: typeof o.header === 'string' ? o.header : null,
         items, notice,
+        notices: notice ? [notice] : [],
         scanned: Number.isFinite(o.scanned) ? o.scanned : 0,
         rounds: 1,
         carried: 0,
@@ -1100,11 +1130,12 @@ function install(rt, ctx, cfg) {
     const limit = Number.isFinite(cap) ? cap : DEFAULT_MAX_ITEMS
     const over = limit > 0 && merged.length > limit ? merged.length - limit : 0
     const items = over ? merged.slice(0, limit) : merged
-    const notices = [
+    const notices = [...new Set([
       ...(next?.notice ? [next.notice] : []),
+      ...(next?.notices ?? []),
       ...(prev?.notices ?? []),
       ...(prev?.notice ? [prev.notice] : []),
-    ]
+    ])]
     if (!items.length && !notices.length) return null
     return {
       kind: 'script-target',
@@ -1152,7 +1183,7 @@ function install(rt, ctx, cfg) {
         parts.push('')
       })
     }
-    const notices = ctx.notices ?? []
+    const notices = ctx.notices ?? (ctx.notice ? [ctx.notice] : [])
     notices.forEach((nt, i) => {
       if (notices.length > 1) parts.push(`── 冷却期内累积的第 ${i + 1} 段 ──`)
       parts.push(nt)
@@ -1474,12 +1505,14 @@ function install(rt, ctx, cfg) {
         // 条目型 target: 指纹相同即静默，不再「冷却期过后重新关注」
         exactDedupe: !!t.exactDedupe,
         collect: async (facts) => {
-          // env.json 里声明了 sources 的 target: 本轮没有它关心的源的数据时, 连脚本都不用起。
-          // 不加这道闸, target 脚本会被每分钟空跑一次 —— 因为 disk 每分钟产出一条事实,
-          // 就触发一轮决策, 而脚本对那批事实根本不关心。
-          if (Array.isArray(t.sources) && t.sources.length &&
-              !facts.some(f => t.sources.includes(f.source))) return null
-          return runScriptTarget(t, facts)
+          // env.json 里声明了 sources 的 target: 只把【自己来源】的 facts 交给脚本。
+          // 旧实现只判断“本批是否包含声明来源”，随后仍把整批（含其他源）传进去：
+          // 2026-12-28 实测 live-asr 评分台账 9 行混入 screen-ocr 的 ID 和文本。
+          const selected = Array.isArray(t.sources) && t.sources.length
+            ? facts.filter(f => t.sources.includes(f.source))
+            : facts
+          if (!selected.length) return null
+          return runScriptTarget(t, selected)
         },
         interim: (ctx) => !!ctx,
         interimReason: (ctx) => ctx?.reason ?? '脚本判定命中',
@@ -1502,6 +1535,22 @@ function install(rt, ctx, cfg) {
   let lastWake = {}
   try { if (existsSync(lastWakePath)) lastWake = JSON.parse(readFileSync(lastWakePath, 'utf8')) ?? {} } catch (e) { log(`last-wake read fail: ${e.message}`) }
   function saveLastWake(w) { lastWake = w; try { writeFileSync(lastWakePath, JSON.stringify(w)) } catch (e) { log(`last-wake write fail: ${e.message}`) } }
+  // 一次成功投递只写一次 last-wake：保留历史 pushed，再把本批 ids 记进去。
+  // 旧代码先 saveLastWake({fp}) 覆盖掉原 pushed，再 recordPushed({...lastWake})，
+  // 于是每个 target 的「历史」永远只剩当前这一批（2026-12-28 现场 data 佐证）。
+  function markDelivered(targetKey, fp, reason) {
+    const at = Date.now()
+    const prev = lastWake[targetKey] ?? {}
+    const entry = { ...prev, fp, at, reason }
+    if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
+      const ids = (fp?.ids ?? []).map(String).filter(Boolean)
+      if (ids.length > 0) {
+        saveLastWake(recordPushed({ ...lastWake, [targetKey]: entry }, targetKey, { ids }, at))
+        return
+      }
+    }
+    saveLastWake({ ...lastWake, [targetKey]: entry })
+  }
 
   // 冷却期攒下的待唤醒内容 (只有声明了 mergeCtx 的 target 会用到):
   // 硬上限生效的那几轮不能白扫 —— 把筛出的条目攒下来, 到点合并成一条摘要发出, 避免漏报。
@@ -1554,26 +1603,20 @@ function install(rt, ctx, cfg) {
   function contentChanged(targetKey, fp) {
     const last = lastWake[targetKey]
     if (!last || !last.fp) return true                     // 该 target 无上次 → 视为新
+    // 条目型 target 必须先按历史已推 ID 判断，不能先看「整批指纹有没有变」。
+    // 2026-12-28 核实：旧顺序在 A→B→A 时因为 fp 与上一批不同直接 return true，
+    // 完全绕过了 shouldWake 的历史检查；而保存时又覆盖了 pushed。两者叠加使
+    //「最多记 500 条已推 ID」形同虚设。
+    if (fp && ALL_TARGETS?.[targetKey]?.exactDedupe) {
+      const ids = (fp?.ids ?? []).map(String).filter(Boolean)
+      if (ids.length > 0) return shouldWake(lastWake, targetKey, { ids })
+    }
     if (fp) {
       const changed = targetKey === 'disk'
         ? (last.fp.availBucket !== fp.availBucket || last.fp.usedBucket !== fp.usedBucket)  // 状态分桶变化
         : JSON.stringify(last.fp) !== JSON.stringify(fp)                                    // 内容指纹变化
       if (changed) return true
-      // 【条目型 target】同一批条目不该「冷却期过后重新关注」。
-      // 状态型(disk 满了)重复提醒是对的；事件型(同一批消息/同一局对局)重复提醒是噪音 ——
-      // 2026-11-14 实测：jev-friction 三条已在 16:55 投过并标注，21:00 又被当新事件推了一遍，
-      // 因为「同状态超 30 分钟 → 视为重新关注」这条规则对事件型也是敞开的。
-      // 判据由 target 自己的 env.json 声明：exactDedupe=true → 指纹相同即静默，不再看冷却期。
-      //
-      // 2026-12-01：指纹相同这条**挡不住跨轮重复**——fp 只记「上一批」，
-      // 推 A 后推 B 就把 A 忘了，A 再来时 fp 与 {B} 不同，被判成新内容。
-      // 实测同一条推文 10:05 / 10:53 / 11:27 推了三次。所以 exactDedupe 的 target
-      // 改走条目级：只要这批 id 都推过，就不唤醒（dedup.mjs）。
-      if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
-        const ids = (fp?.ids ?? []).map(String).filter(Boolean)
-        if (ids.length > 0) return shouldWake(lastWake, targetKey, { ids })
-        return false
-      }
+      if (ALL_TARGETS?.[targetKey]?.exactDedupe) return false
     }
     const cooldownMs = cfg.l1.cooldownMs ?? 30 * 60 * 1000
     if (Date.now() - (last.at ?? 0) < cooldownMs) return false
@@ -2115,12 +2158,7 @@ function install(rt, ctx, cfg) {
             log(`L1[${targetKey}]: ${label}`)
             const delivered = await wakeL2(target.render(ctx, `(${label})`), target.wakeTo, target.wakeMode)
             if (delivered) {
-              saveLastWake({ ...(lastWake), [targetKey]: { fp, at: Date.now(), reason: label } })
-              // 条目级去重：记下「推过什么」，不只记「上一批是什么」
-              if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
-                const ids = (fp?.ids ?? []).map(String).filter(Boolean)
-                if (ids.length > 0) saveLastWake(recordPushed({ ...(lastWake) }, targetKey, { ids }, Date.now()))
-              }
+              markDelivered(targetKey, fp, label)
               if (pending) savePending(targetKey, null)
             } else {
               // 没投出去就不能记指纹: 记了这条内容会被永久去重, 告警静默消失(踩过)。
@@ -2156,11 +2194,7 @@ function install(rt, ctx, cfg) {
           if (contentChanged(targetKey, fp)) {
             const delivered = await wakeL2(target.render(ctx, `(SemIf pYes=${d.pYes.toFixed(2)})`), target.wakeTo, target.wakeMode)
             if (delivered) {
-              saveLastWake({ ...(lastWake), [targetKey]: { fp, at: Date.now(), reason: 'semif' } })
-              if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
-                const ids = (fp?.ids ?? []).map(String).filter(Boolean)
-                if (ids.length > 0) saveLastWake(recordPushed({ ...(lastWake) }, targetKey, { ids }, Date.now()))
-              }
+              markDelivered(targetKey, fp, 'semif')
               if (pending) savePending(targetKey, null)
             } else {
               savePending(targetKey, ctx)
