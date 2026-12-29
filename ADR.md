@@ -76,9 +76,9 @@
 
 **背景**：reflex-health 的 `source-silent` 只默认覆盖 disk/swap/mail；且暂停判定查 `$REFLEX_HOME/<src>.paused`，实际 marker 在 `$REFLEX_HOME/collectors/<src>.paused`，若把流式源纳入阈值会在暂停时误报静默。
 
-**决策**：健康脚本同时检查 `collectors/<src>.paused` 与旧路径；env 配置 `REFLEX_HEALTH_STALE_MIN="live-asr=60,screen-ocr=240"`。保留按 `.paused` 跳过与“失败优先于静默”的去重逻辑。
+**决策**：健康脚本同时检查 `collectors/<src>.paused` 与旧路径。**不把 live-asr / screen-ocr 纳入 `source-silent`**：它们是事件型源，用户不在面试/共享屏幕时没有新事实是正常状态；纳入静默阈值会在恢复后必然误报（screen-ocr 前台是本机工作台时每轮都会跳过）。它们仍受日志里的 `L0 <src> failed` / `L1[<src>] error` / `wake-failed` 检查覆盖；生产者进程级心跳留待单独实现。
 
-**影响**：流式源恢复后若采集静默会被 10 分钟一轮的自检发现；暂停期间不误报。阈值可按实际使用调整。
+**影响**：暂停期间与无内容期不误报；采集器硬失败仍会被健康检查发现；真正需要“进程还活着”的探针后续以独立指标补充。
 
 ## ADR-002 修订：游标推进前持久化待判定 facts
 
