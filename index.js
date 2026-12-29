@@ -801,6 +801,18 @@ function install(rt, ctx, cfg) {
   // 同一源的采集正在跑时，下一拍（尤其是 live-asr 的 250ms 快车道）不能再起一份：
   // 两份会读同一个 offset、各写一份 facts，并争抢 seen-*.json.tmp。
   const collecting = new Set()
+  // 两阶段 offset 的 ack：collector 把候选状态写 <seen>.next，插件只有在
+  // facts 全部 append 成功后写这个 ack；collector 下次启动才提升 .next（见 ADR-001）。
+  function collectorAckPath(src) {
+    return join(cfg.l0.homeDir, '.collector-acks', src)
+  }
+  function markCollectorAck(src) {
+    try {
+      const p = collectorAckPath(src)
+      mkdirSync(dirname(p), { recursive: true })
+      writeFileSync(p, String(Date.now()))
+    } catch (e) { log(`collector ack write fail ${src}: ${e.message}`) }
+  }
   // opts.scheduled: 由自适应调度节拍传 true —— 那时才按每个源自己的 intervalMs 门控。
   // 手工/测试直接调用 collectOnce() 不带该参数, 行为与改动前一致(每次都采),
   // 否则「跑一轮」这件事在测试里会随时序随机变空转。
@@ -836,6 +848,8 @@ function install(rt, ctx, cfg) {
           rows = await runScriptCollector(c, src)
         } else { continue }
         for (const r of rows) appendFact({ ts, ...r })
+        // appendFact 全部成功后才确认；失败/超时/崩溃时不写 ack，collector 会从旧 offset 重放。
+        if (c.cmd) markCollectorAck(src)
         count += rows.length
       } catch (e) { log(`L0 ${src} failed: ${e.message}`) }
       finally { collecting.delete(src) }
@@ -992,7 +1006,14 @@ function install(rt, ctx, cfg) {
   }
 
   async function runScriptCollector(c, src) {
-    const { stdout } = await execFileP('/bin/bash', [c.cmd], { timeout: (c.timeoutMs ?? 20_000), env: scriptEnv(c.env) })
+    const { stdout } = await execFileP('/bin/bash', [c.cmd], {
+      timeout: (c.timeoutMs ?? 20_000),
+      env: scriptEnv({
+        ...(c.env ?? {}),
+        REFLEX_SOURCE_NAME: src,
+        REFLEX_ACK_FILE: collectorAckPath(src),
+      }),
+    })
     const rows = []
     for (const line of stdout.split('\n')) {
       const t = line.trim()
@@ -1579,6 +1600,49 @@ function install(rt, ctx, cfg) {
     try { writeFileSync(pendingPath, JSON.stringify(pendingWakes)) } catch (e) { log(`pending write fail: ${e.message}`) }
     return pendingWakes
   }
+
+  // 目标判定失败的 facts 重试缓冲（ADR-002）：判定期异常/超时不再永久吞掉这一批。
+  // 只按 target 存它关心的 facts；成功（含明确不唤醒）即清掉。有上限/过期，避免坏 target 无限重试。
+  const failedFactsPath = join(dirname(cfg.l0.storeDir), 'failed-facts.json')
+  const FAILED_FACTS_MAX = 300
+  const FAILED_ATTEMPTS_MAX = 50
+  const FAILED_MAX_AGE_MS = 30 * 60 * 1000
+  let failedFacts = {}
+  function reloadFailedFacts() {
+    try {
+      if (!existsSync(failedFactsPath)) { failedFacts = {}; return failedFacts }
+      const disk = JSON.parse(readFileSync(failedFactsPath, 'utf8'))
+      if (disk && typeof disk === 'object') failedFacts = disk
+    } catch (e) { log(`failed-facts reload fail: ${e.message}`) }
+    return failedFacts
+  }
+  function saveFailedFacts(next) {
+    reloadFailedFacts()
+    // 只改自己的 key，保留其他实例/其他 target 的记录
+    failedFacts = { ...failedFacts, ...next }
+    for (const k of Object.keys(failedFacts)) if (failedFacts[k] === null) delete failedFacts[k]
+    try { writeFileSync(failedFactsPath, JSON.stringify(failedFacts)) } catch (e) { log(`failed-facts write fail: ${e.message}`) }
+  }
+  function clearFailedFacts(targetKey) {
+    reloadFailedFacts()
+    if (!failedFacts[targetKey]) return
+    saveFailedFacts({ [targetKey]: null })
+  }
+  function rememberFailedFacts(targetKey, facts) {
+    reloadFailedFacts()
+    const prev = failedFacts[targetKey] && Array.isArray(failedFacts[targetKey].facts) ? failedFacts[targetKey] : { attempts: 0, facts: [] }
+    const seen = new Set(prev.facts.map(f => f?.id).filter(Boolean))
+    const merged = [...prev.facts]
+    for (const f of facts) {
+      if (!f) continue
+      if (f.id && seen.has(f.id)) continue
+      if (f.id) seen.add(f.id)
+      merged.push(f)
+    }
+    const capped = merged.length > FAILED_FACTS_MAX ? merged.slice(-FAILED_FACTS_MAX) : merged
+    saveFailedFacts({ [targetKey]: { attempts: (prev.attempts ?? 0) + 1, at: Date.now(), facts: capped } })
+  }
+  reloadFailedFacts()
   // 本轮/累积的条目数 —— 内置 target 用 notable[], 脚本 target 用 items[]
   const ctxItemCount = (ctx) => ctx?.items?.length ?? ctx?.notable?.length ?? 0
 
@@ -2044,6 +2108,7 @@ function install(rt, ctx, cfg) {
     const gated = !!opts.scheduled
     refreshDiscovery()                 // 新脚本 target 落盘即生效 (与 L0 同一门控)
     reloadPending()                    // 磁盘为准: 别的实例(热重载残留)写进 pending 的条目也要补投
+    reloadFailedFacts()
     // 测试钩子: wake-test 标记 → 强制唤醒 (端到端验证; 走真实 disk target.render 产出结构化通知)
     try {
       const marker = join(dirname(cfg.l0.storeDir), 'wake-test')
@@ -2062,7 +2127,7 @@ function install(rt, ctx, cfg) {
     const { facts, next } = readNewFacts()
     // 没有新事实时不能直接 return: 冷却期内攒下的 pending 需要在这里【到点补发】
     if (facts.length) advanceCursor(next)
-    if (!facts.length && !Object.keys(pendingWakes).length) return
+    if (!facts.length && !Object.keys(pendingWakes).length && !Object.keys(failedFacts).length) return
     for (const targetKey of activeTargets) {
       const target = ALL_TARGETS[targetKey]
       // 判定门控。两条任一即判:
@@ -2073,11 +2138,36 @@ function install(rt, ctx, cfg) {
       // 两者都没有 → 跳过, 快车道才不会把 jev 判定拖成 1Hz。
       const evalMs = targetEvalMs(targetKey)
       const due = Date.now() - (lastEvalAt[targetKey] ?? 0) >= Math.floor(evalMs * 0.95)
-      const relevant = Array.isArray(target.sources) && target.sources.length
-        ? facts.some(f => target.sources.includes(f.source))
-        : facts.length > 0
+      // 该 target 本轮真正关心的 facts；sources 为空 = 全量（与 adapter 的过滤口径一致）
+      const ownFacts = Array.isArray(target.sources) && target.sources.length
+        ? facts.filter(f => target.sources.includes(f.source))
+        : facts
+      let retryFacts = []
+      const retry = failedFacts[targetKey]
+      if (retry) {
+        if (Date.now() - (retry.at ?? 0) > FAILED_MAX_AGE_MS || (retry.attempts ?? 0) >= FAILED_ATTEMPTS_MAX) {
+          log(`L1[${targetKey}]: 失败重试批次超过上限/过期（attempts=${retry.attempts ?? 0}），丢弃 ${retry.facts?.length ?? 0} 条`)
+          clearFailedFacts(targetKey)
+        } else if (Array.isArray(retry.facts) && retry.facts.length) {
+          retryFacts = retry.facts
+        }
+      }
+      const relevant = ownFacts.length > 0 || retryFacts.length > 0
       if (gated && !due && !relevant) continue
       lastEvalAt[targetKey] = Date.now()
+      let targetFacts = ownFacts
+      if (retryFacts.length) {
+        const seen = new Set()
+        targetFacts = []
+        for (const f of [...retryFacts, ...ownFacts]) {
+          const id = f?.id
+          if (id) {
+            if (seen.has(id)) continue
+            seen.add(id)
+          }
+          targetFacts.push(f)
+        }
+      }
       try {
         const rateLimit = target.minIntervalMs ?? 0
         // 安静时段与唤醒闸门是同一类限制(都靠 pending 累积绕过), 所以合并成一个 limited。
@@ -2095,7 +2185,9 @@ function install(rt, ctx, cfg) {
         }
 
         // 支持累积的 target: 冷却期内照常筛选, 命中项攒进 pending 等下次合并发出 (不漏报)
-        let ctx = facts.length ? await target.collect(facts) : null
+        let ctx = targetFacts.length ? await target.collect(targetFacts) : null
+        // 判定成功执行（即使结论是不唤醒）→ 这一批失败重试已消费；异常则留在 catch 里累积。
+        if (retryFacts.length) clearFailedFacts(targetKey)
         const pending = pendingWakes[targetKey]
         if (buffers && pending) {
           ctx = target.mergeCtx(pending, ctx)
@@ -2182,8 +2274,8 @@ function install(rt, ctx, cfg) {
           continue
         }
         const state = {
-          since: facts[0]?.ts ?? Date.now(),
-          count: facts.length,
+          since: targetFacts[0]?.ts ?? Date.now(),
+          count: targetFacts.length,
           ...ctx,
         }
         const d = await semifDecide(state, target.semif.question, target.semif.options, targetKey)
@@ -2204,7 +2296,10 @@ function install(rt, ctx, cfg) {
             log(`L1[${targetKey}]: SemIf 触发但状态冷却中, 跳过重复唤醒`)
           }
         }
-      } catch (e) { log(`L1[${targetKey}] error: ${e.message}`) }
+      } catch (e) {
+        log(`L1[${targetKey}] error: ${e.message}`)
+        if (targetFacts.length) rememberFailedFacts(targetKey, targetFacts)
+      }
     }
   }
 

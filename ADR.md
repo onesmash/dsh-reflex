@@ -1,0 +1,54 @@
+# ADR
+
+## ADR-001：采集 offset 两阶段确认（`.next` + ack）
+
+**背景**：collector 先把 facts 打到 stdout，再写 `seen-*.json` 的字节 offset；插件在 collector 退出后才把 facts 落到 `facts/` 存储。若 collector 写完 offset 后插件崩溃/写盘失败，这段生产者数据会被标记为已消费且永远不再读。
+
+**备选方案**：
+1. 直接提交 offset（现状）——简单，但有不可恢复的丢数窗口。
+2. 插件把 facts 持久化后回写 offset——需要把 offset 从脚本协议里搬到插件，改动所有 collector，收益大但侵入大。
+3. Collector 两阶段：候选状态写 `<state>.next`，插件只在 `appendFact` 全部成功后写 `$REFLEX_HOME/.collector-acks/<source>`；collector 下次启动发现 ack 比 `.next` 新才 `os.replace(.next, state)` 提升为已提交。手工运行（无 `REFLEX_PLUGIN_INVOKED=1`）保持立即提交，兼容现有脚本。
+
+**选择**：方案 3。
+
+**影响**：
+- 采集/facts 持久化至少一次（at-least-once）：崩溃后可能回放一小段，但不再丢数。回放由稳定 ID / exactDedupe 吸收。
+- 只有采用两阶段协议的 collector 受益；其余 collector 照旧但插件写 ack 无副作用。
+- 状态文件增加 `.next` 和 `.collector-acks/`，需纳入清理/备份范围。
+
+## ADR-002：Target 失败重试缓冲（`failed-facts.json`）
+
+**背景**：`decideOnce` 在进入 target 循环前就 `advanceCursor`。target 脚本超时/异常退出/输出损坏时只记日志，这一批 facts 永久越过。
+
+**备选方案**：
+1. 把 `advanceCursor` 移到整个循环之后——一个 target 失败会导致已成功的其他 target 重复执行，语义错误。
+2. 不推进游标，整批重读——会让所有 target 都重复处理，且无法按 target 隔离。
+3. 每个 target 独立保存失败批次的 facts 到持久化 `failed-facts.json`；游标照常推进（避免重复读其他源），失败的 target 下一轮把重试 facts 与新 facts 合并后再判；成功（含明确“不唤醒”）后清除。失败记录带上限、过期时间与尝试次数，防止永久故障造成无界重试。
+
+**选择**：方案 3。
+
+**影响**：
+- 脚本 target 异常/超时不再吞掉那一批事实；同源其他 target 不受影响。
+- 崩溃窗口（`advanceCursor` 之后、target 执行前进程被杀）仍在；彻底解决需要持久化待判定批次（本 ADR 不覆盖）。重试缓冲是有限步改进，不承诺严格 exactly-once。
+
+## ADR-003：事件身份与去重键分离
+
+**背景**：
+- live-asr 的 id 是流相对 `end`（`live-asr:{end}`），sox 重启后流时间从 0 重新计；两场面试同一偏移结束会撞 id，exactDedupe 可能压制新语音。当前 556 条合格转写暂未观察到重复 end，但结构风险成立。
+- screen-ocr 的 fallback id 是最长三行摘要；现场 192 个不同 core 共用一个 id（飞书页），且合成实验证明两道不同题目共用长页头会得到同一个 id。配合 exactDedupe 历史，真实新题可能被永久压制。
+
+**决策**：
+- ASR：生产者每次进程启动生成 `sid`（会话 ID，持久化写入每条 transcript 记录），collector 用 `live-asr:{sid}:{end:.2f}` 作为 id；无 `sid` 的旧记录保持原 id（兼容）。
+- OCR：保留现有 `raw.id` 作为题目/页面身份；collector 额外写 `contentKey`（规范化 core 的 sha1）。target 只为 URL slug 身份用 `id` 去重（同一题页面状态变化仍稳定）；非 URL 身份用 `id:contentKey` 作为 `fingerprint.ids` 里的去重键。这样两道题共享长页头时内容键不同仍会唤醒；同一题 OCR 轻微抖动由 producer 的 0.99 同屏过滤吸收。代价是非 URL 题在较大 OCR 变体下可能多唤醒一次（可接受：漏题比重投更糟）。
+
+**影响**：
+- 去重键和展示/标注 id 可以不同；`fingerprint.ids` 使用去重键，`items[].id` 保持可读。
+- 旧 pushed 记录里的旧格式 id 不迁移；URL 题保持原 id，非 URL 题升级后首次会视为新内容（一次性）。
+
+## ADR-004：Collector 文件身份与轮转处理
+
+**背景**：offset 只在 `size < offset` 时重置；同名文件被替换为更大文件、或同 inode 截断后快速增长，会从旧偏移读到新文件中间；状态损坏会从 0 全量回放。
+
+**决策**：state 增加 `ino` 与 `head`（文件前 256 字节 sha1）。启动时发现 inode 或 head 变化则 offset 重置为 0；`size < offset` 仍重置。旧 state 无这些字段时沿用旧行为（只按 offset），下次写入时补全。
+
+**影响**：文件替换/截断后可能回放内容（由 id/去重吸收），不会把新文件中间截断；文件身份校验只在 collector 内，不改变 producer 格式。
