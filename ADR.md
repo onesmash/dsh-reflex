@@ -108,3 +108,15 @@
 - 规则可由 `$REFLEX_HOME/rotate-config.json` 覆盖。
 
 **影响**：磁盘占用有界；rename 后长驻 fd 可能继续写旧归档一段时间，但不会丢数据；facts 旧文件归档后不再被 `readNewFacts` 读，但 cursor 受保护且只保留必要历史。
+
+## ADR-010：screen-ocr 题目级短期去重（P0/P1/P2 结果）
+
+**背景**：同一道题在屏幕上出现时，背景窗口变化/OCR 退化（例如 2547 个重复 `WESP`）会改变整屏 `contentKey` 与 `stable_id`，exactDedupe 无法识别同题；语义评分对“题目+背景”仍给高分，第二屏在 60s 冷却后经 pending 补投，造成重复唤醒。另发现 `mergeScriptDecisions` 仍按 `id` 合并 pending，会合并掉同 `id` 不同 `contentKey` 的两道题（漏题）。
+
+**决策**：
+- P0：pending 合并统一使用 `dedupe_id ?? id`，与 exactDedupe/stateFingerprint 一致。
+- P1：新增 `defaults/tools/screen_ocr_dedupe.py` 纯函数：OCR 重复行/token 清理、题面行提取（TASK_RE + 背景日志行过滤）、归一化内容签名、相似度诊断/高置信判重。target 在 `strip_editor_pane` 后清理派生文本并输出 `qlines/qkey`；原始 OCR 仍原样保留。
+- P2：plugin 维护每个成功投递 target 的 `recentQuestions`（TTL 10 分钟、最多 64 条、只存题面行/qkey/id），投递成功才记录；pending/新批次都先过滤高置信同题。高置信规则：至少 2 条归一题面行命中、已存题面覆盖率 ≥80%、候选不得有新增题面行（避免“旧题+新题”同屏时漏新题）；URL slug 冲突则否决。`questionDedupe` 支持 off/shadow/on，shadow 写 `shadow/question-dedupe.jsonl` 但不压制；当前 screen-ocr 设为 on。证据不足/题面提取失败保持放行。
+- 保留全屏截图、ADR-003 的整屏身份与 exactDedupe，不做模糊传递（A≈B、B≈C 不推导 A≈C）；模糊相似度仅写 shadow 诊断，不自动压制。
+
+**验证**：真实 MinStack 两屏题面 4/4 行匹配（高置信同题），738 条历史 facts 的离线回放中 39 条 wouldSuppress / 8 个唯一对，均为同题不同 OCR/背景版本；P0/P1/P2 单测及既有测试通过。

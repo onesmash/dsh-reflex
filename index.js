@@ -1139,10 +1139,13 @@ function install(rt, ctx, cfg) {
     const prevAll = prev?.items ?? []
     const expired = prevAll.filter(stale).length
     const prevItems = prevAll.filter(it => !stale(it))
-    const prevIds = new Set(prevItems.map(i => String(i?.id ?? '')).filter(Boolean))
+    // pending 合并与 exactDedupe / stateFingerprint 使用同一身份：dedupe_id 优先。
+    // 否则共享长页头、id 相同但 contentKey 不同的两道真题会在 pending 合并时丢一道。
+    const itemIdentity = (it) => String(it?.dedupe_id ?? it?.id ?? '')
+    const prevIds = new Set(prevItems.map(itemIdentity).filter(Boolean))
     const seen = new Set()
     const merged = [...(next?.items ?? []), ...prevItems].filter(it => {
-      const id = String(it?.id ?? '')
+      const id = itemIdentity(it)
       if (!id) return true
       if (seen.has(id)) return false
       seen.add(id)
@@ -1166,7 +1169,7 @@ function install(rt, ctx, cfg) {
       items, notices,
       scanned: (prev?.scanned ?? 0) + (next?.scanned ?? 0),
       rounds: (prev?.rounds ?? 0) + (next?.rounds ?? 0),   // next 为 null 时(空跑补发)不计轮次
-      carried: items.filter(it => prevIds.has(String(it?.id ?? ''))).length,
+      carried: items.filter(it => prevIds.has(itemIdentity(it))).length,
       expired,
       dropped: over,
       droppedTotal: (prev?.droppedTotal ?? 0) + over,
@@ -1525,6 +1528,8 @@ function install(rt, ctx, cfg) {
         wakeMode: t.wakeMode,
         // 条目型 target: 指纹相同即静默，不再「冷却期过后重新关注」
         exactDedupe: !!t.exactDedupe,
+        // 题目级短期去重（screen-ocr 等 target 可选）：off | shadow | on
+        questionDedupe: String(t.questionDedupe ?? 'off').toLowerCase(),
         collect: async (facts) => {
           // env.json 里声明了 sources 的 target: 只把【自己来源】的 facts 交给脚本。
           // 旧实现只判断“本批是否包含声明来源”，随后仍把整批（含其他源）传进去：
@@ -1556,13 +1561,121 @@ function install(rt, ctx, cfg) {
   let lastWake = {}
   try { if (existsSync(lastWakePath)) lastWake = JSON.parse(readFileSync(lastWakePath, 'utf8')) ?? {} } catch (e) { log(`last-wake read fail: ${e.message}`) }
   function saveLastWake(w) { lastWake = w; try { writeFileSync(lastWakePath, JSON.stringify(w)) } catch (e) { log(`last-wake write fail: ${e.message}`) } }
+  // 题目级短期去重（Codex 2026-12-29 脑暴）：exactDedupe 只能按整屏 id/contentKey，
+  // 同一题加动态背景会变成新键。这里用 target 生成的 qlines（已归一题面行）做
+  // 高置信比较：至少 2 行、覆盖已存题面 ≥80%、候选没有新增题面行；证据不足一律放行。
+  const QUESTION_TTL_MS = 10 * 60 * 1000
+  const QUESTION_MEMORY_MAX = 64
+  const questionDedupeLogPath = join(dirname(cfg.l0.storeDir), 'shadow', 'question-dedupe.jsonl')
+
+  function questionLines(it) {
+    if (!Array.isArray(it?.qlines)) return []
+    return [...new Set(it.qlines.filter(x => typeof x === 'string' && x))]
+  }
+  function pruneRecentQuestions(list, now = Date.now()) {
+    return (Array.isArray(list) ? list : [])
+      .filter(e => e && Number.isFinite(e.at) && now - e.at <= QUESTION_TTL_MS && Array.isArray(e.qlines) && e.qlines.length)
+      .sort((a, b) => (a.at || 0) - (b.at || 0))
+      .slice(-QUESTION_MEMORY_MAX)
+  }
+  function charGramSet(s, n = 5) {
+    const out = new Set()
+    if (!s) return out
+    if (s.length <= n) { out.add(s); return out }
+    for (let i = 0; i <= s.length - n; i++) out.add(s.slice(i, i + n))
+    return out
+  }
+  function questionMatchScore(storedLines, candidateLines) {
+    const a = [...new Set((storedLines || []).filter(x => typeof x === 'string' && x))]
+    const b = [...new Set((candidateLines || []).filter(x => typeof x === 'string' && x))]
+    const empty = { matched: 0, coverage: 0, extra: 0, jaccard: 0, containment: 0, high: false }
+    if (!a.length || !b.length) return empty
+    const aset = new Set(a), bset = new Set(b)
+    const matched = a.filter(x => bset.has(x)).length
+    const extra = b.filter(x => !aset.has(x)).length
+    const ga = charGramSet(a.join(''))
+    const gb = charGramSet(b.join(''))
+    let inter = 0
+    for (const g of ga) if (gb.has(g)) inter++
+    const union = (ga.size + gb.size - inter) || 1
+    return {
+      matched, coverage: matched / a.length, extra,
+      jaccard: inter / union, containment: inter / ((Math.min(ga.size, gb.size)) || 1),
+      high: matched >= 2 && (matched / a.length) >= 0.8 && extra === 0,
+    }
+  }
+  function recordQuestionDedupe(targetKey, rec) {
+    try {
+      mkdirSync(dirname(questionDedupeLogPath), { recursive: true })
+      appendFileSync(questionDedupeLogPath, JSON.stringify({ ts: new Date().toISOString(), target: targetKey, ...rec }) + '\n')
+    } catch {}
+  }
+  function filterQuestionDuplicates(targetKey, ctx) {
+    const mode = ALL_TARGETS?.[targetKey]?.questionDedupe ?? 'off'
+    if (!ctx || !Array.isArray(ctx.items) || (mode !== 'on' && mode !== 'shadow')) return ctx
+    const now = Date.now()
+    const recent = pruneRecentQuestions(lastWake[targetKey]?.recentQuestions, now)
+    const kept = []
+    const local = []
+    let suppressed = 0
+    for (const it of ctx.items) {
+      const lines = questionLines(it)
+      if (!lines.length) { kept.push(it); continue }
+      const candUrl = String(it?.id ?? '').startsWith('screen:url:') ? String(it.id) : ''
+      let hit = null
+      for (const e of [...recent, ...local]) {
+        const storedUrl = String(e?.id ?? '').startsWith('screen:url:') ? String(e.id) : ''
+        if (candUrl && storedUrl && candUrl !== storedUrl) continue // 两个明确不同的 URL slug：否决
+        const score = questionMatchScore(e.qlines, lines)
+        if (score.high) { hit = { entry: e, score }; break }
+      }
+      if (hit) {
+        recordQuestionDedupe(targetKey, {
+          mode, action: mode === 'on' ? 'suppressed' : 'wouldSuppress',
+          candidateId: it.id ?? '', candidateDedupeId: it.dedupe_id ?? it.id ?? '',
+          matchedId: hit.entry.id ?? '', matchedDedupeId: hit.entry.dedupe_id ?? '',
+          ...hit.score,
+        })
+        log(`L1[${targetKey}]: 题目近似重复（${mode}）${it.id || '?'} ~ ${hit.entry.id || '?'}：覆盖 ${hit.score.coverage.toFixed(2)}，匹配 ${hit.score.matched} 行`)
+        suppressed++
+        if (mode === 'on') continue
+      }
+      local.push({ id: it.id, dedupe_id: it.dedupe_id, qkey: it.qkey, qlines: lines })
+      kept.push(it)
+    }
+    if (!suppressed || mode !== 'on') return ctx
+    const out = { ...ctx, items: kept }
+    if (out.fingerprint && typeof out.fingerprint === 'object' && Array.isArray(out.fingerprint.ids)) {
+      const ids = kept.map(it => String(it?.dedupe_id ?? it?.id ?? '')).filter(Boolean)
+      out.fingerprint = { ...out.fingerprint, ids }
+    }
+    const hasNotice = (out.notices?.length ?? 0) > 0 || !!out.notice
+    return (!kept.length && !hasNotice) ? null : out
+  }
+
   // 一次成功投递只写一次 last-wake：保留历史 pushed，再把本批 ids 记进去。
   // 旧代码先 saveLastWake({fp}) 覆盖掉原 pushed，再 recordPushed({...lastWake})，
   // 于是每个 target 的「历史」永远只剩当前这一批（2026-12-28 现场 data 佐证）。
-  function markDelivered(targetKey, fp, reason) {
+  function markDelivered(targetKey, fp, reason, ctx = null) {
     const at = Date.now()
     const prev = lastWake[targetKey] ?? {}
     const entry = { ...prev, fp, at, reason }
+    // 只有成功投递才写题目记忆；投递失败/重试中不写（由 pending 保留）。
+    const fresh = (Array.isArray(ctx?.items) ? ctx.items : []).filter(it => questionLines(it).length)
+    if (fresh.length) {
+      const byKey = new Map()
+      for (const e of pruneRecentQuestions(prev.recentQuestions, at)) {
+        byKey.set(e.qkey || e.dedupe_id || e.id || '', e)
+      }
+      for (const it of fresh) {
+        const qlines = questionLines(it)
+        const qkey = String(it.qkey || '') || createHash('sha1').update(qlines.slice().sort().join('\n')).digest('hex').slice(0, 16)
+        byKey.set(qkey, { at, id: it.id ?? '', dedupe_id: it.dedupe_id ?? it.id ?? '', qkey, qlines })
+      }
+      entry.recentQuestions = [...byKey.values()].sort((a, b) => (a.at || 0) - (b.at || 0)).slice(-QUESTION_MEMORY_MAX)
+    } else if (prev.recentQuestions) {
+      entry.recentQuestions = pruneRecentQuestions(prev.recentQuestions, at)
+    }
     if (ALL_TARGETS?.[targetKey]?.exactDedupe) {
       const ids = (fp?.ids ?? []).map(String).filter(Boolean)
       if (ids.length > 0) {
@@ -2282,6 +2395,12 @@ function install(rt, ctx, cfg) {
           }
         }
 
+        ctx = filterQuestionDuplicates(targetKey, ctx)
+        if (!ctx) {
+          if (pending) savePending(targetKey, null)
+          continue
+        }
+
         const fp = stateFingerprint(targetKey, ctx)
         // 硬规则先决 (target 专属); 部分 target(如 feed-timeline)把 SemIf 前置进 collect, 用 interimReason 说明
         if (target.interim?.(ctx)) {
@@ -2322,7 +2441,7 @@ function install(rt, ctx, cfg) {
             log(`L1[${targetKey}]: ${label}`)
             const delivered = await wakeL2(target.render(ctx, `(${label})`), target.wakeTo, target.wakeMode)
             if (delivered) {
-              markDelivered(targetKey, fp, label)
+              markDelivered(targetKey, fp, label, ctx)
               if (pending) savePending(targetKey, null)
             } else {
               // 没投出去就不能记指纹: 记了这条内容会被永久去重, 告警静默消失(踩过)。
@@ -2358,7 +2477,7 @@ function install(rt, ctx, cfg) {
           if (contentChanged(targetKey, fp)) {
             const delivered = await wakeL2(target.render(ctx, `(SemIf pYes=${d.pYes.toFixed(2)})`), target.wakeTo, target.wakeMode)
             if (delivered) {
-              markDelivered(targetKey, fp, 'semif')
+              markDelivered(targetKey, fp, 'semif', ctx)
               if (pending) savePending(targetKey, null)
             } else {
               savePending(targetKey, ctx)
