@@ -52,3 +52,30 @@
 **决策**：state 增加 `ino` 与 `head`（文件前 256 字节 sha1）。启动时发现 inode 或 head 变化则 offset 重置为 0；`size < offset` 仍重置。旧 state 无这些字段时沿用旧行为（只按 offset），下次写入时补全。
 
 **影响**：文件替换/截断后可能回放内容（由 id/去重吸收），不会把新文件中间截断；文件身份校验只在 collector 内，不改变 producer 格式。
+
+## ADR-005：判定结果协议校验（fail-open，不改变 jev 归一策略）
+
+**背景**：target 旧代码只取 `probs.get("yes", 0.0)`；缺 yes、长度不一致、NaN/越界概率会被当成正常分数（可能与阈值比较后静默压制）。但 `jev-score` 现有单测明确要求“端点缺某选项时补 0 并重新归一”，所以不在 CLI 层破坏该行为，而在业务 target 边界做严格校验。
+
+**决策**：两个 target 的 `score()` 要求 `option_ids` 恰为 `{yes,no}`、`probabilities` 等长、有限、在 [0,1]、sum 在 1±0.05；否则返回 `(None, "bad scorer result: ...")`，走既有 fail-open 并让台账 `p_yes=None` 暴露异常。同步用 `TemporaryDirectory` 清理评分临时目录。
+
+**影响**：协议异常不再伪装为正常概率；合法但极端的概率（如 0/1）仍可。`jev-score` 归一策略保持不变，后续若要更严可另立 ADR。
+
+## ADR-006：不可变原图与临时目录生命周期
+
+**背景**：screen-ocr fact 的 `shot` 全指向 `last.jpg`，历史消息查看旧题时图已漂移；producer/target 的 `mkdtemp` 从不清理。
+
+**决策**：
+- producer 每条落盘记录把缩略图复制到 `~/screen-capture/shots/<时间>-<textHash>.jpg`，写入 `rec.shot`；保留最近 300 张；仍覆盖写 `last.jpg` 兼容旧消费者。
+- collector 优先透传 `rec.shot`，旧记录无该字段才回退 `last.jpg`。
+- producer 的 mkdtemp 用 `atexit` 清理；target 评分用 `TemporaryDirectory` 自动清理。
+
+**影响**：历史记录原图稳定，磁盘增长有界；旧 JSONL/旧引用继续可用。
+
+## ADR-007：健康检查覆盖流式源并修正 paused 判定
+
+**背景**：reflex-health 的 `source-silent` 只默认覆盖 disk/swap/mail；且暂停判定查 `$REFLEX_HOME/<src>.paused`，实际 marker 在 `$REFLEX_HOME/collectors/<src>.paused`，若把流式源纳入阈值会在暂停时误报静默。
+
+**决策**：健康脚本同时检查 `collectors/<src>.paused` 与旧路径；env 配置 `REFLEX_HEALTH_STALE_MIN="live-asr=60,screen-ocr=240"`。保留按 `.paused` 跳过与“失败优先于静默”的去重逻辑。
+
+**影响**：流式源恢复后若采集静默会被 10 分钟一轮的自检发现；暂停期间不误报。阈值可按实际使用调整。
