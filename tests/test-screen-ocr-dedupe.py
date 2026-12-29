@@ -44,6 +44,14 @@ fc = d.question_features(c)
 check("约束变化不判重", d.similarity(fa["qlines"], fc["qlines"])["high_confidence"] is False,
       f"a={fa['qlines']} c={fc['qlines']}")
 
+# ③b OCR/LaTeX 花括号抖动（O(n^{2}) vs O(n^2)）仍应判为同题
+tex = "示例：输入 s = \"babad\" 输出 \"bab\"\n要求：时间复杂度 O(n^{2})，空间复杂度 O(n^{2})。"
+plain = "示例：输入 s = \"babad\" 输出 \"bab\"\n要求：时间复杂度 O(n^2)，空间复杂度 O(n^2)。"
+fte, fpl = d.question_features(tex), d.question_features(plain)
+check("LaTeX 上标花括号归一后同题",
+      fte["qlines"] == fpl["qlines"] and d.similarity(fte["qlines"], fpl["qlines"])["high_confidence"] is True,
+      f"tex={fte['qlines']} plain={fpl['qlines']}")
+
 # ④ 同屏旧题+新题（候选多出题面行）不得整屏压制
 d_lines = fb["qlines"] + ["实现一个 LRU 缓存，支持 get 和 put 操作，并说明时间复杂度。"]
 check("候选多出新题面行时放行", d.similarity(fa["qlines"], d_lines)["high_confidence"] is False)

@@ -119,4 +119,4 @@
 - P2：plugin 维护每个成功投递 target 的 `recentQuestions`（TTL 10 分钟、最多 64 条、只存题面行/qkey/id），投递成功才记录；pending/新批次都先过滤高置信同题。高置信规则：至少 2 条归一题面行命中、已存题面覆盖率 ≥80%、候选不得有新增题面行（避免“旧题+新题”同屏时漏新题）；URL slug 冲突则否决。`questionDedupe` 支持 off/shadow/on，shadow 写 `shadow/question-dedupe.jsonl` 但不压制；当前 screen-ocr 设为 on。证据不足/题面提取失败保持放行。
 - 保留全屏截图、ADR-003 的整屏身份与 exactDedupe，不做模糊传递（A≈B、B≈C 不推导 A≈C）；模糊相似度仅写 shadow 诊断，不自动压制。
 
-**验证**：真实 MinStack 两屏题面 4/4 行匹配（高置信同题），738 条历史 facts 的离线回放中 39 条 wouldSuppress / 8 个唯一对，均为同题不同 OCR/背景版本；P0/P1/P2 单测及既有测试通过。
+**验证**：真实 MinStack 两屏题面 4/4 行匹配（高置信同题），738 条历史 facts 的离线回放中 39 条 wouldSuppress / 8 个唯一对，均为同题不同 OCR/背景版本；P0/P1/P2 单测及既有测试通过。2026-12-29 实测发现 OCR 会对同一题面输出 `O(n^{2})` / `O(n^2)` 两种复杂度写法；归一化已去掉 `^`/`_` 后的分组花括号并补回归测试，真实两屏的 qlines/qkey 现完全一致。

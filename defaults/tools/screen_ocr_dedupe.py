@@ -36,6 +36,8 @@ def normalize_content(text):
     if not isinstance(text, str):
         return ""
     s = unicodedata.normalize("NFKC", text).translate(_PUNCT)
+    # OCR 会把同一公式识别成 O(n^{2}) 或 O(n^2)；上标/下标的分组花括号不改变题意。
+    s = re.sub(r"([\^_])\{([^{}]+)\}", r"\1\2", s)
     out = []
     for ch in s:
         if ch.isalnum() or ch in "+-*/=<>()[]{}^":
